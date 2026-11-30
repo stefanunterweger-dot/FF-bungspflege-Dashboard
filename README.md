@@ -62,3 +62,16 @@ python3 build.py   → Uebungsbuch.html (alles eingebettet, offline lauffähig)
 https://stefanunterweger-dot.github.io/ff-bungspflege-dashboard/
 
 Einmalig im Repo: Settings → Pages → Branch `main`, Ordner `/ (root)` → Save.
+
+## Direkt in OneDrive (automatisch speichern)
+
+Mit „☁︎ Aus OneDrive öffnen“ meldet sich die App mit dem Microsoft-Konto an (Microsoft Graph, `Files.ReadWrite`),
+öffnet die `.xlsm` direkt aus OneDrive und schreibt jede Änderung nach ca. 3 Sekunden automatisch zurück.
+Wurde die Datei inzwischen woanders geändert, fragt die App nach (neu laden oder eigenen Stand speichern).
+OneDrive hebt alte Versionen auf (Versionsverlauf).
+
+Einmalig nötig: App-Registrierung in Microsoft Entra
+- Kontotypen: für privates OneDrive „beliebiges Organisationsverzeichnis und persönliche Microsoft-Konten“
+- Plattform „Single-Page-Anwendung“, Umleitungs-URI `https://stefanunterweger-dot.github.io/ff-bungspflege-dashboard/`
+- API-Berechtigung Microsoft Graph (delegiert): `Files.ReadWrite`, `User.Read`
+- Client-ID in der App unter Einstellungen → OneDrive-Einstellungen eintragen

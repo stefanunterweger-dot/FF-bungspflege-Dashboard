@@ -29,7 +29,7 @@ let persistTimer = null;
 function persist() {
   clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
-    IDB.set('session', { S: APP.S, bytes: APP.bytes, fileName: APP.fileName, dirty: APP.dirty, lastModified: APP.lastModified, savedAt: Date.now() });
+    IDB.set('session', { S: APP.S, bytes: APP.bytes, fileName: APP.fileName, dirty: APP.dirty, lastModified: APP.lastModified, od: APP.od ? { ...APP.od, conflict: false } : null, savedAt: Date.now() });
     if (APP.handle) IDB.set('handle', APP.handle);
   }, 300);
 }
@@ -39,13 +39,14 @@ function toast(msg, ms = 2600) {
   setTimeout(() => t.remove(), ms);
 }
 function recalc() { APP.C = compute(APP.S); }
-function changed() { APP.dirty = true; recalc(); persist(); render(); }
+function changed() { APP.dirty = true; recalc(); persist(); render(); if (APP.od) odSchedule(); }
 
 /* ---------- Datei öffnen ---------- */
-async function loadBytes(bytes, name, handle, lastModified) {
+async function loadBytes(bytes, name, handle, lastModified, od) {
   const wb = await Workbook.open(bytes);
   const S = await readModel(wb);
   APP.S = S; APP.bytes = bytes; APP.fileName = name; APP.handle = handle || null; APP.lastModified = lastModified || 0; APP.dirty = false;
+  APP.od = od || null; APP.odStatus = od ? 'saved' : '';
   await extractLogos(wb);
   recalc();
   APP.view = 'start'; APP.sel = null;
@@ -165,7 +166,8 @@ function render() {
   const S = APP.S, C = APP.C;
   $('#hdrSub').innerHTML = S ? `${esc(APP.fileName)}${APP.dirty ? '<span class="dirty-dot" title="Nicht gespeicherte Änderungen"></span> <span>nicht gespeichert</span>' : ' · gespeichert'}` : 'Keine Datei geöffnet';
   $('#btnSave').classList.toggle('hidden', !S);
-  $('#btnSave').textContent = APP.dirty ? 'Speichern' : 'Speichern';
+  $('#btnSave').textContent = 'Speichern';
+  if (APP.od) renderStatus();
   if (APP.logos.left) $('#hdrLogo').innerHTML = `<img src="${APP.logos.left}" alt="">`;
   const nav = $('#tabs'), bot = $('#bottom');
   if (!S) { nav.innerHTML = ''; bot.innerHTML = ''; $('#main').innerHTML = startScreen(); return; }
@@ -184,7 +186,9 @@ function startScreen() {
     <div class="big">Übungsbuch der Feuerwehr</div>
     <p class="mut">Öffne deine Excel-Datei (z. B. <b>Jahresplan_2027.xlsm</b>) aus OneDrive oder Google Drive. Die App liest Mitglieder, Übungen, Kreuzerl und Gutpunkte – und schreibt beim Speichern alles wieder in dieselbe Datei.</p>
     <div class="drop" id="drop">
-      <button class="btn pri" data-a="open" style="font-size:17px;padding:14px 22px">Excel-Datei öffnen</button>
+      <button class="btn pri" data-a="od-pick" style="font-size:17px;padding:14px 22px;margin-bottom:8px">☁︎ Aus OneDrive öffnen</button><br>
+      <span class="mut small">automatisch speichern – ohne Speichern-Knopf</span><br><br>
+      <button class="btn" data-a="open">Datei vom Gerät öffnen</button>
       <p class="mut small" style="margin-bottom:0">oder Datei hierher ziehen</p>
     </div>
     <div id="restore"></div>
@@ -545,7 +549,8 @@ function viewEinst() {
     <div class="row">${S.kommando.fahrzeuge.map((f) => `<input data-a="fzg" data-r="${f.r}" value="${esc(f.name)}" style="width:120px;border:1px solid var(--line);border-radius:8px;padding:8px">`).join('')}</div></div>
   <div class="card"><h2>Datencheck</h2>${C.check.map((c) => `<div class="row small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span style="width:20px">${c.ok ? '✅' : '⚠️'}</span><b class="grow">${esc(c.label)}</b><span class="mut">${esc(c.msg)}</span></div>`).join('')}</div>
   <div class="card"><h2>Datei</h2><p class="small mut" style="margin-top:0">Geöffnet: <b>${esc(APP.fileName)}</b>${APP.handle ? ' (direktes Speichern möglich)' : ''}</p>
-    <div class="row"><button class="btn" data-a="open">Andere Datei öffnen</button><button class="btn" data-a="save-download">Kopie herunterladen</button><button class="btn pri" data-a="ny-form">Neues Jahr anlegen</button><button class="btn danger" data-a="close-file">Datei schließen</button></div>
+    <p class="small" style="margin:0 0 8px">${APP.od ? `☁︎ Verbunden mit OneDrive${OD.account ? ' (' + esc(OD.account.username) + ')' : ''} – Änderungen werden automatisch gespeichert.` : 'Nicht mit OneDrive verbunden – speichern über „Speichern“.'}</p>
+    <div class="row"><button class="btn" data-a="od-pick">☁︎ Aus OneDrive öffnen</button><button class="btn" data-a="od-setup">OneDrive-Einstellungen</button>${APP.od ? '<button class="btn" data-a="od-reload">Neu laden aus OneDrive</button>' : ''}</div><div class="row" style="margin-top:8px"><button class="btn" data-a="open">Datei vom Gerät öffnen</button><button class="btn" data-a="save-download">Kopie herunterladen</button><button class="btn pri" data-a="ny-form">Neues Jahr anlegen</button><button class="btn danger" data-a="close-file">Datei schließen</button></div>
     <p class="mut small">Wichtig: Wird die Datei gleichzeitig in Excel geändert, gewinnt der zuletzt gespeicherte Stand. Vor dem Arbeiten am besten immer die aktuelle Datei öffnen.</p></div>`;
 }
 function viewMehr() {
@@ -635,7 +640,14 @@ document.addEventListener('click', async (e) => {
   switch (a) {
     case 'open': closeDlg(); openFile(); break;
     case 'go': APP.view = el.dataset.v; render(); window.scrollTo(0, 0); break;
-    case 'save': saveMenu(); break;
+    case 'save': if (APP.od) { odSaveNow(); } else saveMenu(); break;
+    case 'od-pick': closeDlg(); if (APP.dirty && !APP.od && !confirm('Es gibt nicht gespeicherte Änderungen. Trotzdem eine andere Datei öffnen?')) break; odPick(); break;
+    case 'od-setup': odSetup(); break;
+    case 'od-login': odLoginFromForm(); break;
+    case 'od-logout': closeDlg(); await OD.logout(); break;
+    case 'od-open': odOpen(el.dataset.d, el.dataset.i); break;
+    case 'od-reload': closeDlg(); if (APP.od) { const o = APP.od; APP.dirty = false; await odOpen(o.driveId, o.itemId); } break;
+    case 'od-force': closeDlg(); if (APP.od) { APP.od.conflict = false; odSaveNow(true); } break;
     case 'save-direct': closeDlg(); saveFile('direct'); break;
     case 'save-share': closeDlg(); saveFile('share'); break;
     case 'save-download': closeDlg(); saveFile('download'); break;
@@ -659,7 +671,7 @@ document.addEventListener('click', async (e) => {
     case 'gp-del': if (confirm('Gutpunkt entfernen?')) { APP.S.gutpunkte.splice(+i, 1); changed(); } break;
     case 'ausw': APP.ausw = el.dataset.k; render(); break;
     case 'print': doPrint(el.dataset.p); break;
-    case 'close-file': if (!APP.dirty || confirm('Es gibt nicht gespeicherte Änderungen. Trotzdem schließen?')) { APP.S = null; APP.bytes = null; APP.dirty = false; await IDB.del('session'); await IDB.del('handle'); render(); } break;
+    case 'close-file': if (!APP.dirty || confirm('Es gibt nicht gespeicherte Änderungen. Trotzdem schließen?')) { APP.S = null; APP.bytes = null; APP.dirty = false; APP.od = null; await IDB.del('session'); await IDB.del('handle'); render(); } break;
     case 'restore': await restoreSession(); break;
     case 'ny-form': newYearForm(); break;
     case 'ny-create': newYearCreate(); break;
@@ -694,6 +706,7 @@ async function restoreSession() {
   const s = await IDB.get('session');
   if (!s) return;
   APP.S = s.S; APP.bytes = s.bytes; APP.fileName = s.fileName; APP.dirty = s.dirty; APP.lastModified = s.lastModified || 0;
+  APP.od = s.od || null; APP.odStatus = APP.od ? (APP.dirty ? 'pending' : 'saved') : '';
   APP.handle = (await IDB.get('handle')) || null;
   try { await extractLogos(await Workbook.open(APP.bytes)); } catch { /* egal */ }
   recalc(); render();
@@ -703,7 +716,15 @@ async function restoreSession() {
 async function init() {
   $('#fileIn').addEventListener('change', (e) => onFileInput(e.target.files[0]));
   render();
+  await OD.init();
+  const after = LS.get('od.after'); LS.set('od.after', '');
   const s = await IDB.get('session');
+  // OneDrive-Datei automatisch wieder öffnen (immer den aktuellen Stand)
+  if (s && s.S && s.od && OD.account) {
+    if (s.dirty) { await restoreSession(); odSchedule(800); } else if (await odOpen(s.od.driveId, s.od.itemId, true)) { /* geladen */ } else await restoreSession();
+    return;
+  }
+  if (after === 'pick' && OD.account) { odPick(); }
   if (s && s.S) {
     const when = new Date(s.savedAt).toLocaleString('de-AT');
     const box = $('#restore');
