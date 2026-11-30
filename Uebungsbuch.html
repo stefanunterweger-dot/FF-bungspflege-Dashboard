@@ -926,7 +926,7 @@ function compute(st, today = todaySerial()) {
 }
 
 /* ---------- Modell → Datei ---------- */
-async function writeModel(wb, st) {
+async function writeModel(wb, st, opts = {}) {
   const calc = compute(st);
   const errs = [];
   if (st.members.length > M_LAST - M_FIRST + 1) errs.push('Zu viele Mitglieder (max. 150).');
@@ -979,7 +979,10 @@ async function writeModel(wb, st) {
     for (let j = 0; j < A_COUNT; j++) {
       const col = L.cols[j], cl = numToCol(A_COL + j);
       doc.setCached(cl + '4', col ? col.date : '');
-      if (!col) continue; // Spalten ohne Termin bleiben unverändert (wie im Makro)
+      if (!col) { // Spalten ohne Termin bleiben unverändert (wie im Makro) – außer beim neuen Jahr
+        if (opts.clearGrid) for (let i = 0; i <= A_LAST - A_FIRST; i++) { const ref = cl + (A_FIRST + i); if (str(doc.get(ref)) !== '') doc.set(ref, ''); }
+        continue;
+      }
       for (let i = 0; i <= A_LAST - A_FIRST; i++) {
         const m = L.rows[i];
         const v = m ? st.kreuzerl[`${def.name}|${m.nach}|${m.vor}|${col.date}`] || '' : '';
@@ -1614,12 +1617,87 @@ function viewEinst() {
     <div class="row">${S.kommando.fahrzeuge.map((f) => `<input data-a="fzg" data-r="${f.r}" value="${esc(f.name)}" style="width:120px;border:1px solid var(--line);border-radius:8px;padding:8px">`).join('')}</div></div>
   <div class="card"><h2>Datencheck</h2>${C.check.map((c) => `<div class="row small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span style="width:20px">${c.ok ? '✅' : '⚠️'}</span><b class="grow">${esc(c.label)}</b><span class="mut">${esc(c.msg)}</span></div>`).join('')}</div>
   <div class="card"><h2>Datei</h2><p class="small mut" style="margin-top:0">Geöffnet: <b>${esc(APP.fileName)}</b>${APP.handle ? ' (direktes Speichern möglich)' : ''}</p>
-    <div class="row"><button class="btn" data-a="open">Andere Datei öffnen</button><button class="btn" data-a="save-download">Kopie herunterladen</button><button class="btn danger" data-a="close-file">Datei schließen</button></div>
+    <div class="row"><button class="btn" data-a="open">Andere Datei öffnen</button><button class="btn" data-a="save-download">Kopie herunterladen</button><button class="btn pri" data-a="ny-form">Neues Jahr anlegen</button><button class="btn danger" data-a="close-file">Datei schließen</button></div>
     <p class="mut small">Wichtig: Wird die Datei gleichzeitig in Excel geändert, gewinnt der zuletzt gespeicherte Stand. Vor dem Arbeiten am besten immer die aktuelle Datei öffnen.</p></div>`;
 }
 function viewMehr() {
   const it = [['gut', 'Gutpunkte', 'Gäste bei Bereichsübungen'], ['ausw', 'Auswertung', 'Jahresauswertung, Zu wenig Übungen, Statistik'], ['druck', 'Drucken / PDF', 'Jahresplan, Verleseliste, Einsatzbericht, Auswertungen'], ['einst', 'Einstellungen', 'Stunden, Mindestbeteiligung, Kommando, Datencheck']];
   return `<div class="card"><div class="list">${it.map(([k, l, d]) => `<div class="li" data-a="go" data-v="${k}"><div class="main"><div class="t">${l}</div><div class="s">${d}</div></div><span class="mut">›</span></div>`).join('')}</div></div>`;
+}
+
+/* ---------- Neues Jahr ---------- */
+function nyBaseYear() {
+  const cnt = {};
+  for (const u of APP.C.ex) { const y = serialToDate(u.datum).getUTCFullYear(); cnt[y] = (cnt[y] || 0) + 1; }
+  const ys = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a]);
+  return ys.length ? +ys[0] : APP.C.jahr;
+}
+function newYearForm() {
+  const C = APP.C, S = APP.S;
+  if (APP.dirty) { alert('Bitte zuerst die aktuellen Änderungen speichern – dann das neue Jahr anlegen.'); return; }
+  const base = nyBaseYear(), y = base + 1;
+  const name = /\d{4}/.test(APP.fileName) ? APP.fileName.replace(/\d{4}/, y) : `Jahresplan_${y}.xlsm`;
+  const aus = S.members.filter((m) => /ausgetreten/i.test(m.bem)).length;
+  const rad = (v, l, d, on) => `<label class="li" style="cursor:pointer"><input type="radio" name="nyT" value="${v}" ${on ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--red)"><div class="main"><div class="t">${l}</div><div class="s" style="white-space:normal">${d}</div></div></label>`;
+  dialog('Neues Jahr anlegen', `
+    <p class="mut small" style="margin-top:0">Aus <b>${esc(APP.fileName)}</b> wird eine <b>neue Datei</b> gemacht. Die bisherige Datei bleibt unverändert (Auswertung vom Vorjahr bleibt erhalten).</p>
+    <div class="f2"><div class="f"><label>Neues Jahr</label><input id="nyJahr" type="number" value="${y}"></div><div class="f"><label>Dateiname</label><input id="nyName" value="${esc(name)}"></div></div>
+    <div class="f" style="margin-bottom:4px"><label>Übungstermine (bisher ${base})</label></div><div class="list" style="margin-bottom:12px">
+      ${rad('woche', 'Ins neue Jahr übernehmen – gleicher Wochentag', 'z. B. Samstag bleibt Samstag (52 Wochen später). Danach nur noch einzelne Termine anpassen.', true)}
+      ${rad('datum', 'Ins neue Jahr übernehmen – gleiches Datum', 'z. B. 21.03. bleibt 21.03. (Wochentag ändert sich).', false)}
+      ${rad('leer', 'Alle Termine löschen', 'Der Jahresplan wird komplett neu eingetragen.', false)}
+    </div>
+    ${aus ? `<div class="tg"><label><input type="checkbox" id="nyAus"> ${aus} Ausgetretene entfernen (Bemerkung enthält „ausgetreten“)</label></div>` : ''}
+    <div class="note small">Gelöscht werden: alle Kreuzerl (x/e/g) und alle Gutpunkte.<br>Übernommen werden: Mitglieder, Kommando, Fahrzeuge, Einstellungen.</div>`,
+    `<span class="grow"></span><button class="btn" data-a="dlg-close">Abbrechen</button><button class="btn pri" data-a="ny-create">Neue Datei erstellen</button>`);
+}
+async function newYearCreate() {
+  const S0 = APP.S, C = APP.C;
+  const y = parseInt($('#nyJahr').value, 10);
+  if (!(y > 2000 && y < 2200)) { alert('Bitte ein gültiges Jahr eingeben.'); return; }
+  let name = $('#nyName').value.trim() || `Jahresplan_${y}.xlsm`;
+  if (!/\.xlsm$/i.test(name)) name += '.xlsm';
+  if (name === APP.fileName) { alert('Bitte einen anderen Dateinamen wählen – die alte Datei soll erhalten bleiben.'); return; }
+  const mode = (document.querySelector('input[name="nyT"]:checked') || {}).value || 'woche';
+  const ausw = $('#nyAus') && $('#nyAus').checked;
+  const S = JSON.parse(JSON.stringify(S0));
+  const delta = y - nyBaseYear();
+  const shift = (d) => {
+    if (!isNum(d)) return d;
+    if (mode === 'woche') return d + Math.round(delta * 365.2425 / 7) * 7;
+    const o = serialToDate(d);
+    return Math.round((Date.UTC(o.getUTCFullYear() + delta, o.getUTCMonth(), o.getUTCDate()) - EPOCH) / 86400000);
+  };
+  S.kreuzerl = {}; S.gutpunkte = []; S.warnings = [];
+  S.uebungen = mode === 'leer' ? [] : S.uebungen.map((u) => ({ ...u, datum: shift(u.datum) }));
+  if (ausw) S.members = S.members.filter((m) => !/ausgetreten/i.test(m.bem));
+  if (isNum(S.settings.jahr) || mode === 'leer') S.settings.jahr = y;
+  let blob;
+  try { const wb = await Workbook.open(APP.bytes); await writeModel(wb, S, { clearGrid: true }); blob = await wb.build(); }
+  catch (e) { console.error(e); alert('Die neue Datei konnte nicht erstellt werden:\n' + e.message); return; }
+  closeDlg();
+  const bytes = await blob.arrayBuffer();
+  const file = new File([blob], name, { type: 'application/vnd.ms-excel.sheet.macroEnabled.12' });
+  // PC: Speicherort wählen (z. B. OneDrive-Ordner) – dann kann direkt weitergearbeitet und gespeichert werden
+  if (window.showSaveFilePicker) {
+    try {
+      const h = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: 'Excel mit Makros', accept: { 'application/vnd.ms-excel.sheet.macroEnabled.12': ['.xlsm'] } }] });
+      const w = await h.createWritable(); await w.write(blob); await w.close();
+      const f = await h.getFile();
+      await loadBytes(bytes, f.name, h, f.lastModified);
+      toast(`Neues Jahr ${y} angelegt: ${f.name} ✓`, 5000); return;
+    } catch (e) { if (e && e.name === 'AbortError') return; console.warn(e); }
+  }
+  let shared = false;
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); shared = true; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  if (!shared) {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  }
+  await loadBytes(bytes, name, null, Date.now());
+  toast(`Neues Jahr ${y} angelegt: ${name} – bitte in OneDrive / Google Drive ablegen (als neue Datei, die alte bleibt).`, 7000);
 }
 
 /* ---------- Ereignisse ---------- */
@@ -1655,6 +1733,8 @@ document.addEventListener('click', async (e) => {
     case 'print': doPrint(el.dataset.p); break;
     case 'close-file': if (!APP.dirty || confirm('Es gibt nicht gespeicherte Änderungen. Trotzdem schließen?')) { APP.S = null; APP.bytes = null; APP.dirty = false; await IDB.del('session'); await IDB.del('handle'); render(); } break;
     case 'restore': await restoreSession(); break;
+    case 'ny-form': newYearForm(); break;
+    case 'ny-create': newYearCreate(); break;
   }
 });
 document.addEventListener('change', (e) => {

@@ -362,7 +362,7 @@ function compute(st, today = todaySerial()) {
 }
 
 /* ---------- Modell → Datei ---------- */
-async function writeModel(wb, st) {
+async function writeModel(wb, st, opts = {}) {
   const calc = compute(st);
   const errs = [];
   if (st.members.length > M_LAST - M_FIRST + 1) errs.push('Zu viele Mitglieder (max. 150).');
@@ -415,7 +415,10 @@ async function writeModel(wb, st) {
     for (let j = 0; j < A_COUNT; j++) {
       const col = L.cols[j], cl = numToCol(A_COL + j);
       doc.setCached(cl + '4', col ? col.date : '');
-      if (!col) continue; // Spalten ohne Termin bleiben unverändert (wie im Makro)
+      if (!col) { // Spalten ohne Termin bleiben unverändert (wie im Makro) – außer beim neuen Jahr
+        if (opts.clearGrid) for (let i = 0; i <= A_LAST - A_FIRST; i++) { const ref = cl + (A_FIRST + i); if (str(doc.get(ref)) !== '') doc.set(ref, ''); }
+        continue;
+      }
       for (let i = 0; i <= A_LAST - A_FIRST; i++) {
         const m = L.rows[i];
         const v = m ? st.kreuzerl[`${def.name}|${m.nach}|${m.vor}|${col.date}`] || '' : '';
