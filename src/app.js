@@ -1,0 +1,642 @@
+'use strict';
+/* =====================================================================
+   Oberfläche
+   ===================================================================== */
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const APP = {
+  S: null, C: null, bytes: null, fileName: '', handle: null, lastModified: 0, dirty: false,
+  view: 'start', sel: null, attMode: 'liste', attSheet: 'Z1', ausw: 'ja', memberQ: '', logos: {},
+};
+
+/* ---------- Speicher im Browser (IndexedDB) – damit nichts verloren geht ---------- */
+const IDB = {
+  db: null,
+  async open() {
+    if (this.db) return this.db;
+    this.db = await new Promise((res, rej) => {
+      const r = indexedDB.open('ff-uebungsapp', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    });
+    return this.db;
+  },
+  async get(k) { try { const db = await this.open(); return await new Promise((res) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(undefined); }); } catch { return undefined; } },
+  async set(k, v) { try { const db = await this.open(); await new Promise((res) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = res; t.onerror = res; }); } catch { /* egal */ } },
+  async del(k) { try { const db = await this.open(); await new Promise((res) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').delete(k); t.oncomplete = res; t.onerror = res; }); } catch { /* egal */ } },
+};
+let persistTimer = null;
+function persist() {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    IDB.set('session', { S: APP.S, bytes: APP.bytes, fileName: APP.fileName, dirty: APP.dirty, lastModified: APP.lastModified, savedAt: Date.now() });
+    if (APP.handle) IDB.set('handle', APP.handle);
+  }, 300);
+}
+
+function toast(msg, ms = 2600) {
+  const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t);
+  setTimeout(() => t.remove(), ms);
+}
+function recalc() { APP.C = compute(APP.S); }
+function changed() { APP.dirty = true; recalc(); persist(); render(); }
+
+/* ---------- Datei öffnen ---------- */
+async function loadBytes(bytes, name, handle, lastModified) {
+  const wb = await Workbook.open(bytes);
+  const S = await readModel(wb);
+  APP.S = S; APP.bytes = bytes; APP.fileName = name; APP.handle = handle || null; APP.lastModified = lastModified || 0; APP.dirty = false;
+  await extractLogos(wb);
+  recalc();
+  APP.view = 'start'; APP.sel = null;
+  persist();
+  render();
+  if (S.warnings.length) S.warnings.forEach((w) => toast(w, 6000));
+  else toast('Datei geladen: ' + name);
+}
+async function openFile() {
+  try {
+    if (window.showOpenFilePicker) {
+      const [h] = await window.showOpenFilePicker({ types: [{ description: 'Excel mit Makros', accept: { 'application/vnd.ms-excel.sheet.macroEnabled.12': ['.xlsm'] } }], excludeAcceptAllOption: false });
+      const f = await h.getFile();
+      await loadBytes(await f.arrayBuffer(), f.name, h, f.lastModified);
+      return;
+    }
+  } catch (e) { if (e && e.name === 'AbortError') return; console.warn(e); }
+  $('#fileIn').click();
+}
+async function onFileInput(f) {
+  if (!f) return;
+  try { await loadBytes(await f.arrayBuffer(), f.name, null, f.lastModified); }
+  catch (e) { console.error(e); alert('Die Datei konnte nicht gelesen werden:\n' + e.message); }
+}
+
+/* ---------- Logos aus der Datei (Kopfgrafik der Druckblätter) ---------- */
+async function extractLogos(wb) {
+  APP.logos = {};
+  try {
+    const media = await wb.media();
+    let banner = null, stamp = null;
+    for (const m of media) {
+      const bmp = await createImageBitmap(m.blob);
+      const ratio = bmp.width / bmp.height;
+      if (ratio > 5 && (!banner || bmp.height > banner.height)) banner = bmp;
+      if (/\.jpe?g$/i.test(m.name) && ratio > 1.2 && ratio < 2) stamp = m.blob;
+    }
+    if (banner) {
+      const h = banner.height, w = Math.round(h * 1.0);
+      const crop = (x) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); g.drawImage(banner, x, 0, w, h, 0, 0, w, h); return c.toDataURL('image/png'); };
+      APP.logos.left = crop(Math.round(h * 0.02));
+      APP.logos.right = crop(banner.width - w - Math.round(h * 0.02));
+    }
+    if (stamp) APP.logos.stamp = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(stamp); });
+  } catch (e) { console.warn('Logos', e); }
+}
+
+/* ---------- Speichern ---------- */
+async function saveFile(mode) {
+  if (!APP.S) return;
+  let blob;
+  try {
+    const wb = await Workbook.open(APP.bytes);
+    await writeModel(wb, APP.S);
+    blob = await wb.build();
+  } catch (e) { console.error(e); alert('Speichern nicht möglich:\n' + e.message); return; }
+  const done = async () => {
+    APP.bytes = await blob.arrayBuffer(); APP.dirty = false; persist(); render();
+  };
+  if (mode !== 'download' && mode !== 'share' && APP.handle && APP.handle.createWritable) {
+    try {
+      if ((await APP.handle.queryPermission({ mode: 'readwrite' })) !== 'granted' && (await APP.handle.requestPermission({ mode: 'readwrite' })) !== 'granted') throw new Error('Keine Schreibberechtigung');
+      const cur = await APP.handle.getFile();
+      if (APP.lastModified && cur.lastModified > APP.lastModified + 2000) {
+        if (!confirm('Die Datei wurde inzwischen woanders geändert (z. B. am Handy oder in Excel).\nTrotzdem überschreiben? Änderungen von dort gehen dann verloren.\n\nTipp: Abbrechen, Datei neu öffnen und die Eingaben nochmals machen.')) return;
+      }
+      const w = await APP.handle.createWritable(); await w.write(blob); await w.close();
+      APP.lastModified = (await APP.handle.getFile()).lastModified;
+      await done(); toast('Gespeichert in „' + APP.fileName + '“ ✓'); return;
+    } catch (e) { console.warn(e); toast('Direktes Speichern nicht möglich – Datei wird heruntergeladen.'); }
+  }
+  const file = new File([blob], APP.fileName || 'Jahresplan.xlsm', { type: 'application/vnd.ms-excel.sheet.macroEnabled.12' });
+  if (mode === 'share' && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: APP.fileName }); await done(); toast('Geteilt – in OneDrive / Google Drive ablegen und die alte Datei ersetzen.', 5000); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  await done();
+  toast('Heruntergeladen: ' + file.name + ' – bitte in OneDrive / Google Drive die alte Datei damit ersetzen.', 6000);
+}
+function saveMenu() {
+  const canDirect = APP.handle && APP.handle.createWritable;
+  const canShare = !!(navigator.canShare && window.File && navigator.canShare({ files: [new File(['x'], 'a.xlsm', { type: 'application/vnd.ms-excel.sheet.macroEnabled.12' })] }));
+  dialog('Speichern', `
+    <p class="mut small" style="margin-top:0">Die Excel-Datei wird mit allen Änderungen neu geschrieben – Makros, Formeln, Formate und Druckblätter bleiben erhalten.</p>
+    ${canDirect ? `<button class="btn pri block" data-a="save-direct" style="margin-bottom:8px">In „${esc(APP.fileName)}“ speichern</button>` : ''}
+    ${canShare ? `<button class="btn ${canDirect ? '' : 'pri'} block" data-a="save-share" style="margin-bottom:8px">Teilen → OneDrive / Google Drive</button>` : ''}
+    <button class="btn block" data-a="save-download">Herunterladen (.xlsm)</button>
+    <p class="mut small">Am Handy: „Teilen“ wählen und die Datei in OneDrive bzw. Google Drive an derselben Stelle speichern (alte Datei ersetzen).<br>Am PC (Edge/Chrome): direkt speichern überschreibt die Datei im OneDrive-Ordner.</p>`, '');
+}
+
+/* ---------- Dialog ---------- */
+function dialog(title, body, foot, onOpen) {
+  const d = $('#dlg');
+  d.innerHTML = `<div class="dlg-h"><h2>${esc(title)}</h2><button class="btn sm" data-a="dlg-close" aria-label="Schließen">✕</button></div><div class="dlg-b">${body}</div>${foot ? `<div class="dlg-f">${foot}</div>` : ''}`;
+  if (!d.open) d.showModal();
+  if (onOpen) onOpen(d);
+}
+function closeDlg() { const d = $('#dlg'); if (d.open) d.close(); }
+
+/* ---------- Icons ---------- */
+const IC = {
+  start: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
+  anw: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg>',
+  ueb: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
+  mit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="4"/><path d="M1 21v-1a7 7 0 0 1 14 0v1"/><path d="M17 11a4 4 0 0 0 0-8M23 21v-1a7 7 0 0 0-5-6.7"/></svg>',
+  mehr: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>',
+};
+const VIEWS = [
+  ['start', 'Übersicht'], ['anw', 'Anwesenheit'], ['ueb', 'Übungen'], ['mit', 'Mitglieder'], ['gut', 'Gutpunkte'],
+  ['ausw', 'Auswertung'], ['druck', 'Drucken / PDF'], ['einst', 'Einstellungen'],
+];
+
+/* ---------- Grundgerüst ---------- */
+function render() {
+  const S = APP.S, C = APP.C;
+  $('#hdrSub').innerHTML = S ? `${esc(APP.fileName)}${APP.dirty ? '<span class="dirty-dot" title="Nicht gespeicherte Änderungen"></span> <span>nicht gespeichert</span>' : ' · gespeichert'}` : 'Keine Datei geöffnet';
+  $('#btnSave').classList.toggle('hidden', !S);
+  $('#btnSave').textContent = APP.dirty ? 'Speichern' : 'Speichern';
+  if (APP.logos.left) $('#hdrLogo').innerHTML = `<img src="${APP.logos.left}" alt="">`;
+  const nav = $('#tabs'), bot = $('#bottom');
+  if (!S) { nav.innerHTML = ''; bot.innerHTML = ''; $('#main').innerHTML = startScreen(); return; }
+  nav.innerHTML = VIEWS.map(([k, l]) => `<button data-a="go" data-v="${k}" class="${APP.view === k ? 'on' : ''}">${l}${k === 'ausw' && C.zuWenig.length ? ` <span class="badge">${C.zuWenig.length}</span>` : ''}</button>`).join('');
+  const more = ['gut', 'ausw', 'druck', 'einst'].includes(APP.view);
+  bot.innerHTML = [['start', 'Übersicht', IC.start], ['anw', 'Anwesenheit', IC.anw], ['ueb', 'Übungen', IC.ueb], ['mit', 'Mitglieder', IC.mit], ['mehr', 'Mehr', IC.mehr]]
+    .map(([k, l, i]) => `<button data-a="go" data-v="${k}" class="${APP.view === k || (k === 'mehr' && more) ? 'on' : ''}">${i}<span>${l}</span></button>`).join('');
+  const fn = { start: viewStart, anw: viewAnw, ueb: viewUeb, mit: viewMit, gut: viewGut, ausw: viewAusw, druck: viewDruck, einst: viewEinst, mehr: viewMehr }[APP.view] || viewStart;
+  $('#main').innerHTML = fn();
+  const ps = $('#picker .on'); if (ps) ps.scrollIntoView({ block: 'nearest', inline: 'center' });
+}
+
+function startScreen() {
+  return `<div class="start">
+    <div style="font-size:54px">🚒</div>
+    <div class="big">Übungsbuch der Feuerwehr</div>
+    <p class="mut">Öffne deine Excel-Datei (z. B. <b>Jahresplan_2027.xlsm</b>) aus OneDrive oder Google Drive. Die App liest Mitglieder, Übungen, Kreuzerl und Gutpunkte – und schreibt beim Speichern alles wieder in dieselbe Datei.</p>
+    <div class="drop" id="drop">
+      <button class="btn pri" data-a="open" style="font-size:17px;padding:14px 22px">Excel-Datei öffnen</button>
+      <p class="mut small" style="margin-bottom:0">oder Datei hierher ziehen</p>
+    </div>
+    <div id="restore"></div>
+    <p class="mut small">Die Daten bleiben auf deinem Gerät – es wird nichts hochgeladen.</p>
+  </div>`;
+}
+
+/* ---------- Übersicht ---------- */
+function artChip(u) { const t = APP.C.artIdx(u.art); return `<span class="chip c${t < 0 ? 10 : t}">${esc(u.art || '—')}</span>`; }
+function dateBox(s, past) { if (!isNum(s)) return `<div class="datebox past"><b>?</b><span>ohne</span></div>`; const d = serialToDate(s); const mo = ['Jän', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'][d.getUTCMonth()]; return `<div class="datebox ${past ? 'past' : ''}"><b>${d.getUTCDate()}</b><span>${mo}</span></div>`; }
+function uebungMarks(u) {
+  let n = 0, todo = false; const sh = sheetsForUebung(APP.S, u);
+  for (const d of sh) { const col = APP.C.sheets[d.key].cols.find((c) => c.u.row === u.row); if (col) n += col.marks.filter(Boolean).length; }
+  if (sh.length && isNum(u.datum) && u.datum <= APP.C.today && n === 0) todo = true;
+  return { n, todo, sheets: sh };
+}
+function viewStart() {
+  const S = APP.S, C = APP.C;
+  const ex = S.uebungen.map((u, i) => ({ ...u, row: i })).filter((u) => isNum(u.datum)).sort((a, b) => a.datum - b.datum);
+  const next = ex.filter((u) => u.datum >= C.today).slice(0, 4);
+  const todo = ex.filter((u) => uebungMarks(u).todo);
+  const pfl = C.ex.length;
+  const warn = S.warnings.map((w) => `<div class="note">${esc(w)}</div>`).join('');
+  const bad = C.check.filter((c) => !c.ok);
+  return `${warn}
+  <div class="kpis" style="margin-bottom:12px">
+    <div class="kpi"><div class="v">${C.valid.length}</div><div class="l">Mitglieder</div></div>
+    <div class="kpi"><div class="v">${ex.filter((u) => u.datum <= C.today).length} / ${ex.length}</div><div class="l">Termine bis heute</div></div>
+    <div class="kpi"><div class="v">${pct(C.jaTotal.F)}</div><div class="l">Beteiligung bisher</div></div>
+    <div class="kpi"><div class="v">${xround(C.jaTotal.H)}</div><div class="l">Stunden</div></div>
+    <div class="kpi" data-a="go" data-v="ausw" style="cursor:pointer"><div class="v" style="color:${C.zuWenig.length ? 'var(--red)' : 'var(--x)'}">${C.zuWenig.length}</div><div class="l">Zu wenig Übungen</div></div>
+  </div>
+  ${todo.length ? `<div class="card"><h2>Noch nicht abgehakt <span class="badge">${todo.length}</span></h2><div class="list">${todo.map((u) => uebLi(u, 'att')).join('')}</div></div>` : ''}
+  <div class="card"><h2>Nächste Termine</h2>${next.length ? `<div class="list">${next.map((u) => uebLi(u, 'att')).join('')}</div>` : '<div class="empty">Keine weiteren Termine eingetragen.</div>'}</div>
+  ${bad.length ? `<div class="card"><h2>Datencheck</h2>${bad.map((c) => `<div class="note err"><b>⚠ ${esc(c.label)}:</b> ${esc(c.msg)}</div>`).join('')}</div>` : `<div class="note ok">✓ Datencheck: alles in Ordnung.</div>`}
+  <div class="card"><h2>Jahresauswertung</h2>${jaTable()}</div>`;
+}
+function uebLi(u, action) {
+  const past = isNum(u.datum) && u.datum <= APP.C.today;
+  const mk = uebungMarks(u);
+  const info = [weekday(u.datum), fmtTime(u.zeit), u.thema, u.ort].filter(Boolean).join(' · ');
+  return `<div class="li" data-a="${action === 'att' && mk.sheets.length ? 'att-open' : 'ueb-edit'}" data-i="${u.row}">${dateBox(u.datum, past)}
+    <div class="main"><div class="t">${artChip(u)} ${mk.todo ? '<span class="chip" style="background:#fdecec;color:#9e1b1b">offen</span>' : ''}</div><div class="s">${esc(info) || '&nbsp;'}</div></div>
+    ${mk.sheets.length ? `<div class="mut small">${mk.n ? mk.n + ' ✓' : ''}</div>` : ''}</div>`;
+}
+function jaTable() {
+  const C = APP.C;
+  const tr = (r, b) => `<tr${b ? ' style="font-weight:700"' : ''}><td>${esc(r.label)}</td><td class="n">${r.pflichtige ?? ''}</td><td class="n">${r.C}</td><td class="n">${r.D}</td><td class="n">${r.E}</td><td class="n">${pct(r.F)}</td><td class="n">${pct(r.G)}</td><td class="n">${xround(r.H)}</td></tr>`;
+  return `<div class="tw"><table class="t"><thead><tr><th>Bereich</th><th class="n">Pflichtig</th><th class="n">Geplant</th><th class="n">Bis heute</th><th class="n">Anwes.</th><th class="n">Bet. bisher</th><th class="n">Aufs Jahr</th><th class="n">Stunden</th></tr></thead>
+  <tbody>${C.jaRows.map((r) => tr(r)).join('')}${tr({ label: 'Gesamt', pflichtige: '', ...C.jaTotal }, true)}</tbody></table></div>`;
+}
+
+/* ---------- Anwesenheit ---------- */
+function attExercises() {
+  return APP.S.uebungen.map((u, i) => ({ ...u, row: i })).filter((u) => isNum(u.datum) && sheetsForUebung(APP.S, u).length).sort((a, b) => a.datum - b.datum || a.row - b.row);
+}
+function defaultSel() {
+  const ex = attExercises(); if (!ex.length) return null;
+  const past = ex.filter((u) => u.datum <= APP.C.today);
+  return (past.length ? past[past.length - 1] : ex[0]).row;
+}
+function viewAnw() {
+  const C = APP.C;
+  const ex = attExercises();
+  const head = `<div class="row" style="margin-bottom:10px"><div class="seg"><button data-a="attmode" data-m="liste" class="${APP.attMode === 'liste' ? 'on' : ''}">Je Übung</button><button data-a="attmode" data-m="tabelle" class="${APP.attMode === 'tabelle' ? 'on' : ''}">Tabelle je Reiter</button></div></div>`;
+  if (APP.attMode === 'tabelle') return head + attGrid();
+  if (!ex.length) return head + '<div class="card empty">Noch keine Übungen mit Datum eingetragen. Zuerst im Bereich „Übungen“ die Termine anlegen.</div>';
+  if (APP.sel === null || !ex.some((u) => u.row === APP.sel)) APP.sel = defaultSel();
+  const u = { ...APP.S.uebungen[APP.sel], row: APP.sel };
+  const picker = `<div class="picker" id="picker">${ex.map((e) => `<button class="pick ${e.row === APP.sel ? 'on' : ''} ${uebungMarks(e).todo ? 'todo' : ''}" data-a="att-sel" data-i="${e.row}"><div class="d">${fmtShort(e.datum)}</div><div class="a">${esc(e.art)}</div></button>`).join('')}</div>`;
+  const sh = sheetsForUebung(APP.S, u);
+  let body = '';
+  let tx = 0, te = 0, tg = 0;
+  for (const d of sh) {
+    const L = C.sheets[d.key];
+    const ci = L.cols.findIndex((c) => c.u.row === u.row);
+    if (ci < 0) { body += `<div class="note err">Im Reiter „${esc(d.name)}“ ist kein Platz mehr für diese Übung (max. 40 Termine).</div>`; continue; }
+    const col = L.cols[ci];
+    const guest = d.zug !== undefined && !col.pflicht && col.other;
+    const cnt = { x: 0, e: 0, g: 0 }; col.marks.forEach((v) => { if (cnt[v] !== undefined) cnt[v]++; });
+    tx += cnt.x; te += cnt.e; tg += cnt.g;
+    body += `<div class="card"><div class="sec-h"><h3>${esc(d.name)}${guest ? ' – Gäste' : ''}</h3><span class="grow"></span>
+      <div class="counter"><span class="x">${cnt.x} da</span><span class="e">${cnt.e} entsch.</span>${cnt.g ? `<span class="g">${cnt.g} Gutp.</span>` : ''}<span>${L.rows.length}</span></div></div>
+      ${guest ? `<p class="mut small" style="margin:0 0 6px">Übung des anderen Zugs – zählt nicht zum Soll, wird aber gutgeschrieben.</p>` : ''}
+      ${L.rows.map((m, i) => attRow(d, m, col, col.marks[i], L.stats[i])).join('') || '<div class="empty">Niemand in diesem Bereich.</div>'}
+    </div>`;
+  }
+  // Gäste als Gutpunkt (Atemschutz / Maschinisten / Einsatzgruppe)
+  const t = C.artIdx(u.art);
+  if ([T.AS, T.MA, T.EG, T.ASS, T.EGS].includes(t)) {
+    const gps = C.gps.filter((g) => g.datum === u.datum && g.uebung && g.uebung.row === u.row);
+    body += `<div class="card"><div class="sec-h"><h3>Gäste (Gutpunkte)</h3><span class="grow"></span><button class="btn sm" data-a="gp-add" data-d="${u.datum}">+ Gast eintragen</button></div>
+      <p class="mut small" style="margin:0 0 6px">Kameraden, die nicht in diesem Bereich eingeteilt sind – zählt in ihrem Zug als besuchte Übung.</p>
+      ${gps.length ? gps.map((g) => `<div class="att"><div class="nm"><div class="t">${esc(g.kamerad)}</div><div class="s">${esc(g.zug || '')} · zählt: ${esc(g.zaehlt)}</div></div><button class="btn sm danger" data-a="gp-del" data-i="${g.row}">Entfernen</button></div>`).join('') : '<div class="mut small">Keine Gäste.</div>'}</div>`;
+  }
+  const past = u.datum <= C.today;
+  return head + picker + `<div class="card" style="border-left:4px solid var(--red)">
+    <div class="row"><div class="grow"><div style="font-size:18px;font-weight:800">${weekday(u.datum)}, ${fmtDate(u.datum)} ${u.zeit !== '' ? '· ' + esc(fmtTime(u.zeit)) : ''}</div>
+    <div class="mut">${artChip(u)} ${esc([u.thema, u.gest, u.ort].filter(Boolean).join(' · '))}</div></div>
+    <button class="btn sm" data-a="ueb-edit" data-i="${u.row}">Bearbeiten</button></div>
+    ${!past ? '<div class="note" style="margin:10px 0 0">Diese Übung liegt in der Zukunft – Kreuzerl zählen erst ab dem Übungstag.</div>' : ''}
+    <div class="counter" style="margin-top:10px"><span class="x">${tx} da</span><span class="e">${te} entschuldigt</span>${tg ? `<span class="g">${tg} Gutpunkt</span>` : ''}</div>
+    <p class="mut small" style="margin:8px 0 0">Tippen: <b>X</b> = da · <b>E</b> = entschuldigt · <b>G</b> = Gutpunkt · nochmal tippen = leer (nicht da)</p>
+  </div>` + body;
+}
+function attRow(d, m, col, v, s) {
+  const k = `${d.name}|${m.nach}|${m.vor}|${col.date}`;
+  const sub = [s && isNum(s.H) ? 'Beteiligung ' + pct(s.H) : s && s.res ? 'Reserve / 65+' : '', d.zug !== undefined && str(m.gruppe) ? 'Gruppe ' + m.gruppe : '', m.funktion].filter(Boolean).join(' · ');
+  return `<div class="att ${s && s.res ? 'res' : ''}"><div class="nm"><div class="t">${esc(m.nach)} ${esc(m.vor)}</div><div class="s">${esc(sub)}</div></div>
+    <div class="marks">${['x', 'e', 'g'].map((c) => `<button class="${c} ${v === c ? 'on' : ''}" data-a="mark" data-k="${esc(k)}" data-v="${c}" aria-label="${c}">${c.toUpperCase()}</button>`).join('')}</div></div>`;
+}
+function attGrid() {
+  const C = APP.C;
+  const L = C.sheets[APP.attSheet];
+  const sel = `<div class="row" style="margin-bottom:10px"><select class="search" style="max-width:320px" data-a="attsheet">${SHEETS.map((d) => `<option value="${d.key}" ${d.key === APP.attSheet ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
+    <span class="mut small">Soll (Jahr): <b>${L.sollYear}</b> · bis heute: <b>${L.sollToday}</b> · Übungspflichtig: <b>${L.ja.pflichtige}</b></span></div>`;
+  if (!L.cols.length) return sel + '<div class="card empty">Keine Termine in diesem Reiter.</div>';
+  const th = L.cols.map((c) => `<th class="dc ${c.other ? 'oth' : ''} ${c.sonder ? 'son' : ''}" title="${esc(c.art + ' ' + (c.thema || ''))}">${fmtShort(c.date)}</th>`).join('');
+  const rows = L.rows.map((m, i) => {
+    const s = L.stats[i];
+    return `<tr><td class="nm" style="${s.res ? 'color:var(--x)' : ''}">${esc(m.nach)} ${esc(m.vor)}</td><td class="n">${s.E}</td><td class="n">${s.F}</td><td class="n">${s.G}</td><td class="n">${pct(s.H)}</td>
+      ${L.cols.map((c) => { const v = c.marks[i]; return `<td class="m ${v}" data-a="cycle" data-k="${esc(`${L.def.name}|${m.nach}|${m.vor}|${c.date}`)}">${v.toUpperCase()}</td>`; }).join('')}</tr>`;
+  }).join('');
+  return sel + `<div class="tw"><table class="t grid"><thead><tr><th class="nm">Name</th><th class="n">Soll</th><th class="n">Teiln.</th><th class="n">Ent.</th><th class="n">Bet.</th>${th}</tr></thead><tbody>${rows}
+    <tr><td class="nm mut">Teilnehmer</td><td></td><td></td><td></td><td></td>${L.cols.map((c) => `<td class="n mut" style="text-align:center">${c.teilnehmer}</td>`).join('')}</tr></tbody></table></div>
+    <p class="mut small">Zelle antippen: leer → X → E → G → leer. Rote Datumsköpfe = Übung des anderen Zugs, grün = Sonderübung.</p>`;
+}
+function setMark(k, v) {
+  if (v) APP.S.kreuzerl[k] = v; else delete APP.S.kreuzerl[k];
+  changed();
+}
+
+/* ---------- Übungen ---------- */
+function viewUeb() {
+  const S = APP.S;
+  const list = S.uebungen.map((u, i) => ({ ...u, row: i }));
+  const withDate = list.filter((u) => isNum(u.datum)).sort((a, b) => a.datum - b.datum || a.row - b.row);
+  const noDate = list.filter((u) => !isNum(u.datum));
+  const months = {};
+  for (const u of withDate) { const d = serialToDate(u.datum); const k = d.getUTCFullYear() * 100 + d.getUTCMonth(); (months[k] = months[k] || []).push(u); }
+  const MN = ['Jänner', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+  return `<div class="row" style="margin-bottom:12px"><button class="btn pri" data-a="ueb-new">+ Neue Übung</button><span class="mut small grow">${withDate.length} Termine · ${S.uebungen.length}/300 Zeilen</span></div>
+  ${noDate.length ? `<div class="card"><h2>Ohne Datum (zählen nirgends)</h2><div class="list">${noDate.map((u) => uebLi(u, 'edit')).join('')}</div></div>` : ''}
+  ${Object.keys(months).map((k) => `<div class="card"><h2>${MN[k % 100]} ${Math.floor(k / 100)}</h2><div class="list">${months[k].map((u) => uebLi(u, 'edit')).join('')}</div></div>`).join('') || '<div class="card empty">Noch keine Übungen.</div>'}`;
+}
+function uebForm(i) {
+  const S = APP.S, isNew = i === undefined || i === null;
+  const u = isNew ? { datum: '', art: '', thema: '', zeit: '', gest: '', ort: '', bem: '' } : S.uebungen[i];
+  const mk = !isNew ? uebungMarks({ ...u, row: i }) : { n: 0 };
+  const arten = S.listen.arten.filter(Boolean);
+  dialog(isNew ? 'Neue Übung' : 'Übung bearbeiten', `
+    <div class="f2"><div class="f"><label>Datum</label><input type="date" id="fDatum" value="${serialToIso(u.datum)}"></div>
+    <div class="f"><label>Uhrzeit</label><input id="fZeit" value="${esc(fmtTime(u.zeit))}" placeholder="18:00 oder ganztags"></div></div>
+    <div class="f"><label>Übungsart</label><select id="fArt"><option value=""></option>${arten.map((a) => `<option ${eq(a, u.art) ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select></div>
+    <div class="f"><label>Thema / Anmerkung</label><input id="fThema" value="${esc(u.thema)}"></div>
+    <div class="f"><label>Übungsgestaltung</label><input id="fGest" value="${esc(u.gest)}"></div>
+    <div class="f2"><div class="f"><label>Ort</label><input id="fOrt" value="${esc(u.ort)}"></div><div class="f"><label>Bemerkung</label><input id="fBem" value="${esc(u.bem)}"></div></div>
+    ${mk.n ? `<div class="note">Bei dieser Übung sind schon ${mk.n} Kreuzerl eingetragen. Ändert sich das Datum, wandern sie mit.</div>` : ''}
+    <p class="mut small">Sonstiger Termin = nur im Jahresplan (keine Anwesenheit). Sonderübungen zählen nicht zum Soll, werden aber gutgeschrieben.</p>`,
+    `${!isNew ? `<button class="btn danger" data-a="ueb-del" data-i="${i}">Löschen</button>` : ''}<span class="grow"></span><button class="btn" data-a="dlg-close">Abbrechen</button><button class="btn pri" data-a="ueb-save" data-i="${isNew ? '' : i}">Speichern</button>`);
+}
+function uebSave(i) {
+  const S = APP.S;
+  const datum = isoToSerial($('#fDatum').value);
+  const u = { datum, art: $('#fArt').value, thema: $('#fThema').value.trim(), zeit: parseTime($('#fZeit').value), gest: $('#fGest').value.trim(), ort: $('#fOrt').value.trim(), bem: $('#fBem').value.trim() };
+  if (u.datum === '' && !confirm('Ohne Datum zählt die Übung nirgends. Trotzdem speichern?')) return;
+  if (u.art === '' && !confirm('Ohne Übungsart erscheint die Übung nirgends. Trotzdem speichern?')) return;
+  if (i === '' || i === undefined) {
+    if (S.uebungen.length >= 300) { alert('Maximal 300 Übungen.'); return; }
+    S.uebungen.push(u);
+  } else {
+    const old = S.uebungen[+i];
+    const oldSheets = sheetsForUebung(S, old).map((d) => d.name);
+    // Kreuzerl wandern mit, wenn sich das Datum ändert (nur wenn keine andere Übung dieses Reiters am alten Datum liegt)
+    if (old.datum !== u.datum && isNum(old.datum)) {
+      const other = S.uebungen.some((x, j) => j !== +i && x.datum === old.datum && sheetsForUebung(S, x).some((d) => oldSheets.includes(d.name)));
+      if (!other) moveDateKreuzerl(S, old.datum, u.datum, oldSheets);
+      for (const g of S.gutpunkte) if (g.datum === old.datum && isNum(u.datum)) g.datum = u.datum;
+    }
+    S.uebungen[+i] = u;
+  }
+  closeDlg(); changed(); toast('Übung gespeichert');
+}
+function uebDel(i) {
+  const S = APP.S, u = S.uebungen[i];
+  const mk = uebungMarks({ ...u, row: i });
+  if (!confirm(`Übung ${fmtDate(u.datum)} (${u.art}) löschen?${mk.n ? `\n\nAchtung: ${mk.n} Kreuzerl dieser Übung gehen verloren.` : ''}`)) return;
+  if (mk.n && isNum(u.datum)) moveDateKreuzerl(S, u.datum, '', sheetsForUebung(S, u).map((d) => d.name));
+  S.uebungen.splice(i, 1);
+  closeDlg(); changed();
+}
+
+/* ---------- Mitglieder ---------- */
+function viewMit() {
+  const S = APP.S, C = APP.C;
+  const q = lc(APP.memberQ);
+  const list = S.members.map((m, i) => ({ ...m, i })).filter((m) => !q || lc(`${m.nach} ${m.vor} ${m.zug} ${m.funktion} ${m.bem}`).includes(q));
+  const groups = {};
+  for (const m of list) { const k = m.zug || 'Kommando / ohne Zug'; (groups[k] = groups[k] || []).push(m); }
+  const kam = Object.fromEntries(C.kam.map((k) => [k.m.row, k]));
+  const tags = (m) => [eq(m.ats, 'Ja') ? 'ATS' : '', eq(m.ma, 'Ja') ? 'MA' : '', eq(m.eg, 'Ja') ? 'EG' : '', eq(m.ch, 'Ja') ? 'Charge' : '', eq(m.reserve, 'Ja') ? 'Reserve' : ''].filter(Boolean);
+  return `<div class="row" style="margin-bottom:10px"><button class="btn pri" data-a="mit-new">+ Neuer Kamerad</button><button class="btn" data-a="mit-sort">Nach Zug/Gruppe sortieren</button><span class="mut small grow">${C.valid.length} Mitglieder</span></div>
+  <input class="search" placeholder="Suchen…" value="${esc(APP.memberQ)}" data-a="mit-q" style="margin-bottom:12px">
+  ${Object.entries(groups).map(([g, ms]) => `<div class="card"><h2>${esc(g)} <span class="mut" style="font-weight:400">(${ms.length})</span></h2><div class="list">${ms.map((m) => {
+    const k = kam[m.i];
+    const sub = [str(m.gruppe) ? 'Gruppe ' + m.gruppe : '', m.funktion, ...tags(m), m.bem].filter(Boolean).join(' · ');
+    return `<div class="li" data-a="mit-edit" data-i="${m.i}"><div class="main"><div class="t" style="${eq(m.reserve, 'Ja') ? 'color:var(--x)' : ''}">${esc(m.nach)} ${esc(m.vor)}</div><div class="s">${esc(sub)}</div></div>
+      ${k && isNum(k.T) ? `<span class="chip" style="${k.color === 2 ? 'background:#fdecec;color:#9e1b1b' : k.color === 1 ? 'background:#fff4d6;color:#8a5b00' : 'background:#e3f4e4;color:#1b7a3a'}">${pct(k.T)}</span>` : ''}</div>`;
+  }).join('')}</div></div>`).join('') || '<div class="card empty">Keine Treffer.</div>'}`;
+}
+function mitForm(i) {
+  const S = APP.S, isNew = i === undefined || i === null;
+  const m = isNew ? { nach: '', vor: '', zug: '', gruppe: '', ats: 'Nein', ma: 'Nein', eg: 'Nein', ch: 'Nein', funktion: '', reserve: 'Nein', bem: '' } : S.members[i];
+  const k = !isNew ? APP.C.kam.find((x) => x.m.row === +i) : null;
+  const fk = S.listen.funktionen.includes(m.funktion) || m.funktion === '' ? S.listen.funktionen : [...S.listen.funktionen, m.funktion];
+  const cb = (id, label, v) => `<label><input type="checkbox" id="${id}" ${eq(v, 'Ja') ? 'checked' : ''}> ${label}</label>`;
+  dialog(isNew ? 'Neuer Kamerad' : 'Kamerad bearbeiten', `
+    <div class="f2"><div class="f"><label>Nachname</label><input id="mNach" value="${esc(m.nach)}" autocomplete="off"></div><div class="f"><label>Vorname</label><input id="mVor" value="${esc(m.vor)}" autocomplete="off"></div></div>
+    <div class="f2"><div class="f"><label>Zug</label><select id="mZug"><option value="">– ohne Zug (Kommando) –</option>${S.listen.zuege.filter(Boolean).map((z) => `<option ${eq(z, m.zug) ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select></div>
+    <div class="f"><label>Gruppe</label><select id="mGr"><option value=""></option>${[1, 2, 3].map((g) => `<option ${str(m.gruppe) === String(g) ? 'selected' : ''}>${g}</option>`).join('')}</select></div></div>
+    <div class="tg">${cb('mAts', 'Atemschutzträger', m.ats)}${cb('mMa', 'Maschinist', m.ma)}${cb('mEg', 'Einsatzgruppe', m.eg)}${cb('mCh', 'Charge', m.ch)}${cb('mRes', 'Reserve / 65+', m.reserve)}</div>
+    <div class="f"><label>Funktion</label><select id="mFkt"><option value=""></option>${fk.map((f) => `<option ${f === m.funktion ? 'selected' : ''}>${esc(f)}</option>`).join('')}</select></div>
+    <div class="f"><label>Bemerkung</label><input id="mBem" value="${esc(m.bem)}" placeholder="z. B. ausgetreten 2027"></div>
+    ${k && !k.res ? `<div class="note ${k.color === 2 ? 'err' : k.color === 1 ? '' : 'ok'}">Beteiligung gesamt: <b>${pct(k.T)}</b> · Übungen gesamt: ${k.N} · ${esc(k.U)}</div>` : ''}
+    ${!isNew ? '<p class="mut small">Ausgetretene am besten nicht löschen, sondern in „Bemerkung“ vermerken. Namensänderungen nehmen Kreuzerl und Gutpunkte mit.</p>' : ''}`,
+    `${!isNew ? `<button class="btn danger" data-a="mit-del" data-i="${i}">Löschen</button>` : ''}<span class="grow"></span><button class="btn" data-a="dlg-close">Abbrechen</button><button class="btn pri" data-a="mit-save" data-i="${isNew ? '' : i}">Speichern</button>`);
+}
+function mitSave(i) {
+  const S = APP.S;
+  const yn = (id) => ($('#' + id).checked ? 'Ja' : 'Nein');
+  const m = {
+    nach: $('#mNach').value.trim(), vor: $('#mVor').value.trim(), zug: $('#mZug').value, gruppe: $('#mGr').value === '' ? '' : +$('#mGr').value,
+    ats: yn('mAts'), ma: yn('mMa'), eg: yn('mEg'), ch: yn('mCh'), funktion: $('#mFkt').value, reserve: yn('mRes'), bem: $('#mBem').value.trim(),
+  };
+  if (!m.nach) { alert('Bitte einen Nachnamen eingeben.'); return; }
+  const dup = S.members.some((x, j) => String(j) !== String(i) && eq(x.nach, m.nach) && eq(x.vor, m.vor));
+  if (dup) { alert('Diesen Namen gibt es schon. Namen müssen eindeutig sein (z. B. Vorname mit „jun.“ ergänzen).'); return; }
+  if (i === '' || i === undefined) {
+    if (S.members.length >= 150) { alert('Maximal 150 Mitglieder.'); return; }
+    S.members.push(m);
+  } else {
+    const old = S.members[+i];
+    renameMemberKreuzerl(S, old.nach, old.vor, m.nach, m.vor);
+    S.members[+i] = m;
+  }
+  closeDlg(); changed(); toast('Gespeichert');
+}
+function mitDel(i) {
+  const S = APP.S, m = S.members[i];
+  if (!confirm(`${m.nach} ${m.vor} wirklich löschen?\n\nSeine Kreuzerl und Gutpunkte werden ebenfalls entfernt. Für Ausgetretene besser nur „Bemerkung“ setzen.`)) return;
+  for (const k of Object.keys(S.kreuzerl)) { const p = k.split('|'); if (p[1] === m.nach && p[2] === m.vor) delete S.kreuzerl[k]; }
+  S.gutpunkte = S.gutpunkte.filter((g) => !eq(g.kamerad, m.nach + ' ' + m.vor));
+  S.members.splice(i, 1);
+  closeDlg(); changed();
+}
+
+/* ---------- Gutpunkte ---------- */
+function viewGut() {
+  const C = APP.C;
+  const list = [...C.gps].sort((a, b) => N(b.datum) - N(a.datum));
+  return `<div class="row" style="margin-bottom:10px"><button class="btn pri" data-a="gp-add">+ Gutpunkt</button><span class="mut small grow">${list.length}/200</span></div>
+  <div class="note small">Gutpunkt = ein Kamerad besucht eine Atemschutz-, Maschinisten- oder Einsatzgruppenübung, ohne in diesem Bereich eingeteilt zu sein. Zählt in seinem Zug als besuchte Übung. „Zählt = nein“: der Kamerad ist in dem Bereich – dann dort abhaken.</div>
+  <div class="card">${list.length ? `<div class="list">${list.map((g) => `<div class="li" style="cursor:default">${dateBox(g.datum, true)}<div class="main"><div class="t">${esc(g.kamerad)}</div>
+    <div class="s">${esc([g.art, g.zug, 'zählt: ' + (g.zaehlt || '–'), g.bem].filter(Boolean).join(' · '))}</div></div>
+    ${g.zaehlt !== 'ja' ? `<span class="chip" style="background:#fdecec;color:#9e1b1b">${esc(g.zaehlt || '?')}</span>` : ''}<button class="btn sm danger" data-a="gp-del" data-i="${g.row}">✕</button></div>`).join('')}</div>` : '<div class="empty">Keine Gutpunkte.</div>'}</div>`;
+}
+function gpForm(datum) {
+  const S = APP.S, C = APP.C;
+  const ex = C.ex.filter((u) => [T.AS, T.MA, T.EG, T.ASS, T.EGS].includes(u.t)).sort((a, b) => a.datum - b.datum);
+  const exSel = datum !== undefined && datum !== '' ? +datum : (ex.filter((u) => u.datum <= C.today).pop() || ex[0] || {}).datum;
+  const u = ex.find((e) => e.datum === exSel);
+  const flag = u ? (u.t === T.AS || u.t === T.ASS ? 'ats' : u.t === T.MA ? 'ma' : 'eg') : null;
+  const already = new Set(C.gps.filter((g) => g.datum === exSel).map((g) => lc(g.kamerad)));
+  const cand = C.valid.filter((m) => !flag || !eq(m[flag], 'Ja')).filter((m) => !already.has(lc(m.x))).sort((a, b) => xlCmp(a.x, b.x));
+  dialog('Gast / Gutpunkt eintragen', `
+    <div class="f"><label>Übung</label><select id="gUeb" data-a="gp-ueb">${ex.map((e) => `<option value="${e.datum}" ${e.datum === exSel ? 'selected' : ''}>${fmtDate(e.datum)} – ${esc(e.art)}</option>`).join('')}</select></div>
+    <div class="f"><label>Kamerad (nicht in diesem Bereich)</label><input class="search" id="gQ" placeholder="Suchen…" autocomplete="off"></div>
+    <div class="list" id="gList" style="max-height:45vh;overflow:auto">${cand.map((m) => `<label class="li" data-n="${esc(lc(m.x))}"><input type="checkbox" value="${esc(m.x)}" style="width:20px;height:20px;accent-color:var(--red)"><div class="main"><div class="t">${esc(m.x)}</div><div class="s">${esc(m.zug || 'Kommando')}</div></div></label>`).join('')}</div>`,
+    `<span class="grow"></span><button class="btn" data-a="dlg-close">Abbrechen</button><button class="btn pri" data-a="gp-save">Eintragen</button>`,
+    (d) => { $('#gQ', d).addEventListener('input', (e) => { const q = lc(e.target.value); d.querySelectorAll('#gList .li').forEach((el) => { el.style.display = el.dataset.n.includes(q) ? '' : 'none'; }); }); });
+}
+function gpSave() {
+  const S = APP.S;
+  const d = +$('#gUeb').value;
+  const sel = [...document.querySelectorAll('#gList input:checked')].map((x) => x.value);
+  if (!sel.length) { alert('Bitte mindestens einen Kameraden auswählen.'); return; }
+  if (S.gutpunkte.length + sel.length > 200) { alert('Maximal 200 Gutpunkte.'); return; }
+  for (const k of sel) S.gutpunkte.push({ datum: d, kamerad: k, bem: '' });
+  closeDlg(); changed(); toast(sel.length + ' Gutpunkt(e) eingetragen');
+}
+
+/* ---------- Auswertung ---------- */
+function viewAusw() {
+  const C = APP.C;
+  const tabs = [['ja', 'Jahresauswertung'], ['zw', `Zu wenig Übungen (${C.zuWenig.length})`], ['ks', 'Kameraden-Statistik'], ['gr', 'Je Gruppe']];
+  let body = '';
+  if (APP.ausw === 'ja') body = `<div class="card"><h2>Jahresauswertung</h2>${jaTable()}<p class="mut small">Beteiligung bisher = Durchschnitt aller übungspflichtigen Kameraden (je Kamerad max. 100 %), gerechnet auf die Pflichtübungen bis heute. Eine vergangene Übung ohne Eintrag gilt als nicht abgehalten.</p></div>`;
+  if (APP.ausw === 'zw') {
+    const pfl = C.jaRows.map((r) => `${r.label} ${r.C === 0 ? 'kein Termin' : r.D + ' von ' + r.C}`).join(' · ');
+    body = `<div class="card"><h2>Zu wenig Übungen</h2><p class="mut small" style="margin-top:0">Mindestbeteiligung: <b>${pct(APP.S.settings.mindest)}</b> · Pflichtübungen bis heute: ${esc(pfl)}<br>Rot = gesamt unter der Mindestbeteiligung · Gelb = gesamt erreicht, aber ein Teil darunter (▼)</p>
+      ${C.zuWenig.length ? `<div class="tw"><table class="t"><thead><tr><th>Nr.</th><th>Name</th><th>Zug</th><th class="n">Soll bis heute</th><th class="n">Angerechnet</th><th class="n">Beteil.</th><th class="n">Entsch.</th><th>Beteiligung je Teil</th><th>Bemerkung</th></tr></thead><tbody>
+      ${C.zuWenig.map((k) => `<tr class="${k.color === 2 ? 'red' : k.color === 1 ? 'yel' : ''}"><td>${k.Q}</td><td><b>${esc(k.m.nach)}</b> ${esc(k.m.vor)}</td><td>${esc(k.m.zug || 'Kommando')}</td><td class="n">${k.R}</td><td class="n">${k.V}</td><td class="n">${pct(k.T)}</td><td class="n">${k.S}</td><td>${esc(k.U)}</td><td>${esc(k.m.bem)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="note ok">Alle erreichen die Mindestbeteiligung. 👍</div>'}</div>`;
+  }
+  if (APP.ausw === 'ks') {
+    body = `<div class="card"><h2>Kameraden-Statistik</h2><div class="tw"><table class="t"><thead><tr><th>Name</th><th>Zug</th><th class="n">Zug Soll</th><th class="n">Zug besucht</th><th class="n">Zug Bet.</th><th class="n">Entsch.</th><th class="n">ATS</th><th class="n">MA</th><th class="n">EG</th><th class="n">CH</th><th class="n">Gesamt</th><th class="n">Stunden</th></tr></thead><tbody>
+      ${C.kam.map((k) => `<tr><td style="${k.res ? 'color:var(--x)' : ''}${k.Q !== '' ? ';color:var(--red);font-weight:700' : ''}">${esc(k.m.nach)} ${esc(k.m.vor)}</td><td>${esc(k.m.zug)}</td><td class="n">${k.F}</td><td class="n">${k.G}</td><td class="n">${isNum(k.H) ? pct(k.H) : esc(k.H)}</td><td class="n">${k.I}</td><td class="n">${k.J}</td><td class="n">${k.K}</td><td class="n">${k.L}</td><td class="n">${k.M}</td><td class="n"><b>${k.N}</b></td><td class="n">${xround(k.O, 1)}</td></tr>`).join('')}</tbody></table></div>
+      <p class="mut small">Rot = steht auf der Liste „Zu wenig Übungen“ · Grün = Reserve / 65+</p></div>`;
+  }
+  if (APP.ausw === 'gr') body = `<div class="card"><h2>Beteiligung je Gruppe</h2>${gruppenTable()}</div>`;
+  return `<div class="seg" style="margin-bottom:12px;overflow-x:auto">${tabs.map(([k, l]) => `<button data-a="ausw" data-k="${k}" class="${APP.ausw === k ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>${body}`;
+}
+function gruppenRows() {
+  const C = APP.C, out = [];
+  for (const [zk, zi] of [['Z1', 0], ['Z2', 1]]) {
+    const L = C.sheets[zk];
+    for (const g of [1, 2, 3]) {
+      const idx = L.rows.map((m, i) => (str(m.gruppe) === String(g) ? i : -1)).filter((i) => i >= 0);
+      if (!idx.length) continue;
+      const B = idx.filter((i) => isNum(L.stats[i].E)).length;
+      const Cc = zi === 0 ? C.D.Z1 : C.D.Z2;
+      const D = xround(idx.reduce((a, i) => a + N(L.stats[i].H), 0) * Cc);
+      out.push({ label: `${APP.S.listen.zuege[zi]} – Gruppe ${g}`, B, C: Cc, D, E: B * Cc === 0 ? '–' : Math.min(1, D / (B * Cc)) });
+    }
+  }
+  return out;
+}
+function gruppenTable() {
+  const r = gruppenRows();
+  return `<div class="tw"><table class="t"><thead><tr><th>Gruppe</th><th class="n">Kameraden</th><th class="n">Übungen bis heute</th><th class="n">Besuche</th><th class="n">Beteiligung</th></tr></thead><tbody>${r.map((x) => `<tr><td>${esc(x.label)}</td><td class="n">${x.B}</td><td class="n">${x.C}</td><td class="n">${x.D}</td><td class="n">${pct(x.E)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+/* ---------- Drucken ---------- */
+function viewDruck() {
+  const b = (a, l, d) => `<div class="printbtn"><button class="btn pri" data-a="print" data-p="${a}">📄 ${l}</button><div class="mut small">${d}</div></div>`;
+  return `<div class="card"><h2>Drucken / als PDF speichern</h2>
+  <p class="mut small" style="margin-top:0">Es öffnet sich der Druckdialog des Browsers. Dort als Drucker <b>„Als PDF speichern“</b> wählen (am Handy: Teilen → Drucken → PDF). Papier A4, Ränder „Standard“, Hintergrundgrafiken einschalten.</p>
+  ${b('ausw', 'Auswertungen als PDF', 'PDF mit Auswertung, Atemschutzträger, Maschinisten, Einsatzgruppe, Chargen, 1. Zug, 2. Zug, Jahresauswertung, Kameraden-Statistik und Zu wenig Übungen')}
+  ${b('verl', 'Verleseliste als PDF', 'PDF der Verleseliste: je Bereich (1. Zug, 2. Zug, Maschinisten, Einsatzgruppe, Chargen, Atemschutz) eine Seite mit allen Übungsterminen zum Abhaken')}
+  ${b('plan', 'Jahresplan als PDF', 'PDF im Feuerwehr-Design – Jahresplan auf einer Seite, dazu die Gruppeneinteilung')}
+  ${b('eins', 'Einsatzbericht als PDF', 'PDF des leeren Einsatzbericht-Formulars (2 Seiten): Vorderseite zum Ausfüllen, Rückseite mit der aktuellen Mannschaftsliste zum Ankreuzen – beidseitig drucken')}
+  ${b('anw', 'Anwesenheitslisten als PDF', 'Alle sechs Anwesenheitsreiter mit Kreuzerl, Soll, Teilnahmen und Beteiligung')}
+  </div>`;
+}
+
+/* ---------- Einstellungen ---------- */
+function viewEinst() {
+  const S = APP.S, C = APP.C, st = S.settings;
+  const inp = (id, v, ph = '') => `<input id="${id}" data-a="set" value="${esc(v)}" placeholder="${esc(ph)}">`;
+  return `<div class="card"><h2>Einstellungen</h2>
+    <div class="f2"><div class="f"><label>Stunden je Übung</label>${inp('sStd', st.stunden)}</div><div class="f"><label>Mindestbeteiligung in %</label>${inp('sMin', isNum(st.mindest) ? xround(st.mindest * 100, 2) : '')}</div></div>
+    <div class="f"><label>Jahr auf den Druckblättern (leer = automatisch → ${C.jahr})</label>${inp('sJahr', st.jahr, 'automatisch')}</div>
+    <div class="f"><label>Hinweistext unten im Jahresplan</label><textarea id="sHin" data-a="set">${esc(st.hinweis)}</textarea></div></div>
+  <div class="card"><h2>Kommando & Beauftragte</h2><p class="mut small" style="margin-top:0">Für Jahresplan, Gruppeneinteilung und Einsatzbericht.</p>
+    <div class="tw"><table class="t"><thead><tr><th>Funktion</th><th>Dienstgrad</th><th>Nachname</th><th>Vorname</th></tr></thead><tbody>
+    ${[...S.kommando.beauftragte, ...S.kommando.unterschriften].map((k) => `<tr>${['f', 'dg', 'nach', 'vor'].map((f) => `<td style="padding:3px"><input data-a="kom" data-r="${k.r}" data-f="${f}" value="${esc(k[f])}" style="width:100%;border:1px solid var(--line);border-radius:6px;padding:6px;min-width:${f === 'f' ? 180 : 70}px"></td>`).join('')}</tr>`).join('')}
+    </tbody></table></div>
+    <h3>Fahrzeuge (Einsatzbericht Rückseite)</h3>
+    <div class="row">${S.kommando.fahrzeuge.map((f) => `<input data-a="fzg" data-r="${f.r}" value="${esc(f.name)}" style="width:120px;border:1px solid var(--line);border-radius:8px;padding:8px">`).join('')}</div></div>
+  <div class="card"><h2>Datencheck</h2>${C.check.map((c) => `<div class="row small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span style="width:20px">${c.ok ? '✅' : '⚠️'}</span><b class="grow">${esc(c.label)}</b><span class="mut">${esc(c.msg)}</span></div>`).join('')}</div>
+  <div class="card"><h2>Datei</h2><p class="small mut" style="margin-top:0">Geöffnet: <b>${esc(APP.fileName)}</b>${APP.handle ? ' (direktes Speichern möglich)' : ''}</p>
+    <div class="row"><button class="btn" data-a="open">Andere Datei öffnen</button><button class="btn" data-a="save-download">Kopie herunterladen</button><button class="btn danger" data-a="close-file">Datei schließen</button></div>
+    <p class="mut small">Wichtig: Wird die Datei gleichzeitig in Excel geändert, gewinnt der zuletzt gespeicherte Stand. Vor dem Arbeiten am besten immer die aktuelle Datei öffnen.</p></div>`;
+}
+function viewMehr() {
+  const it = [['gut', 'Gutpunkte', 'Gäste bei Bereichsübungen'], ['ausw', 'Auswertung', 'Jahresauswertung, Zu wenig Übungen, Statistik'], ['druck', 'Drucken / PDF', 'Jahresplan, Verleseliste, Einsatzbericht, Auswertungen'], ['einst', 'Einstellungen', 'Stunden, Mindestbeteiligung, Kommando, Datencheck']];
+  return `<div class="card"><div class="list">${it.map(([k, l, d]) => `<div class="li" data-a="go" data-v="${k}"><div class="main"><div class="t">${l}</div><div class="s">${d}</div></div><span class="mut">›</span></div>`).join('')}</div></div>`;
+}
+
+/* ---------- Ereignisse ---------- */
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-a]'); if (!el) return;
+  const a = el.dataset.a, i = el.dataset.i;
+  switch (a) {
+    case 'open': closeDlg(); openFile(); break;
+    case 'go': APP.view = el.dataset.v; render(); window.scrollTo(0, 0); break;
+    case 'save': saveMenu(); break;
+    case 'save-direct': closeDlg(); saveFile('direct'); break;
+    case 'save-share': closeDlg(); saveFile('share'); break;
+    case 'save-download': closeDlg(); saveFile('download'); break;
+    case 'dlg-close': closeDlg(); break;
+    case 'att-open': APP.sel = +i; APP.view = 'anw'; APP.attMode = 'liste'; render(); window.scrollTo(0, 0); break;
+    case 'att-sel': APP.sel = +i; render(); break;
+    case 'attmode': APP.attMode = el.dataset.m; render(); break;
+    case 'mark': { const cur = APP.S.kreuzerl[el.dataset.k] || ''; setMark(el.dataset.k, cur === el.dataset.v ? '' : el.dataset.v); break; }
+    case 'cycle': { const cur = APP.S.kreuzerl[el.dataset.k] || ''; const nx = { '': 'x', x: 'e', e: 'g', g: '' }[cur] ?? ''; setMark(el.dataset.k, nx); break; }
+    case 'ueb-new': uebForm(null); break;
+    case 'ueb-edit': uebForm(+i); break;
+    case 'ueb-save': uebSave(i); break;
+    case 'ueb-del': uebDel(+i); break;
+    case 'mit-new': mitForm(null); break;
+    case 'mit-edit': mitForm(+i); break;
+    case 'mit-save': mitSave(i); break;
+    case 'mit-del': mitDel(+i); break;
+    case 'mit-sort': if (confirm('Mitglieder nach Zug und Gruppe sortieren? (Zugskommandant, je Gruppe Gruppenkommandant, Stellvertreter, dann alphabetisch)')) { sortMembers(APP.S); changed(); toast('Sortiert'); } break;
+    case 'gp-add': gpForm(el.dataset.d); break;
+    case 'gp-save': gpSave(); break;
+    case 'gp-del': if (confirm('Gutpunkt entfernen?')) { APP.S.gutpunkte.splice(+i, 1); changed(); } break;
+    case 'ausw': APP.ausw = el.dataset.k; render(); break;
+    case 'print': doPrint(el.dataset.p); break;
+    case 'close-file': if (!APP.dirty || confirm('Es gibt nicht gespeicherte Änderungen. Trotzdem schließen?')) { APP.S = null; APP.bytes = null; APP.dirty = false; await IDB.del('session'); await IDB.del('handle'); render(); } break;
+    case 'restore': await restoreSession(); break;
+  }
+});
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  const a = el.dataset.a;
+  if (a === 'attsheet') { APP.attSheet = el.value; render(); }
+  if (a === 'gp-ueb') gpForm(el.value);
+  if (a === 'set') {
+    const S = APP.S, v = el.value.trim();
+    const num = (x) => { const n = Number(String(x).replace(',', '.')); return x === '' ? '' : isNaN(n) ? x : n; };
+    if (el.id === 'sStd') S.settings.stunden = num(v);
+    if (el.id === 'sMin') S.settings.mindest = v === '' ? '' : num(v) / 100;
+    if (el.id === 'sJahr') S.settings.jahr = num(v);
+    if (el.id === 'sHin') S.settings.hinweis = el.value;
+    changed();
+  }
+  if (a === 'kom') { const k = [...APP.S.kommando.beauftragte, ...APP.S.kommando.unterschriften].find((x) => x.r === +el.dataset.r); k[el.dataset.f] = el.value.trim(); changed(); }
+  if (a === 'fzg') { const f = APP.S.kommando.fahrzeuge.find((x) => x.r === +el.dataset.r); f.name = el.value.trim(); changed(); }
+});
+document.addEventListener('input', (e) => {
+  if (e.target.dataset.a === 'mit-q') {
+    APP.memberQ = e.target.value; const pos = e.target.selectionStart; render();
+    const s = $('[data-a="mit-q"]'); s.focus(); s.setSelectionRange(pos, pos);
+  }
+});
+window.addEventListener('beforeunload', (e) => { if (APP.dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+async function restoreSession() {
+  const s = await IDB.get('session');
+  if (!s) return;
+  APP.S = s.S; APP.bytes = s.bytes; APP.fileName = s.fileName; APP.dirty = s.dirty; APP.lastModified = s.lastModified || 0;
+  APP.handle = (await IDB.get('handle')) || null;
+  try { await extractLogos(await Workbook.open(APP.bytes)); } catch { /* egal */ }
+  recalc(); render();
+  toast('Letzter Stand wiederhergestellt' + (APP.dirty ? ' – noch nicht gespeichert!' : ''));
+}
+
+async function init() {
+  $('#fileIn').addEventListener('change', (e) => onFileInput(e.target.files[0]));
+  render();
+  const s = await IDB.get('session');
+  if (s && s.S) {
+    const when = new Date(s.savedAt).toLocaleString('de-AT');
+    const box = $('#restore');
+    if (box) box.innerHTML = `<div class="card" style="text-align:left"><b>Weiterarbeiten?</b><div class="mut small">${esc(s.fileName)} · zuletzt ${when}${s.dirty ? ' · <b style="color:var(--red)">nicht gespeicherte Änderungen</b>' : ''}</div><button class="btn pri" data-a="restore" style="margin-top:8px">Letzten Stand öffnen</button></div>`;
+  }
+  const drop = $('#drop');
+  document.addEventListener('dragover', (e) => { e.preventDefault(); const d = $('#drop'); if (d) d.classList.add('over'); });
+  document.addEventListener('dragleave', () => { const d = $('#drop'); if (d) d.classList.remove('over'); });
+  document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) onFileInput(f); });
+  if ('launchQueue' in window) window.launchQueue.setConsumer(async (p) => { if (p.files && p.files[0]) { const h = p.files[0]; const f = await h.getFile(); await loadBytes(await f.arrayBuffer(), f.name, h, f.lastModified); } });
+  void drop;
+}
+document.addEventListener('DOMContentLoaded', init);

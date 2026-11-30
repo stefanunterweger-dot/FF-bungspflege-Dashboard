@@ -1,0 +1,117 @@
+@page{size:A4 portrait;margin:9mm 9mm 10mm}
+@page land{size:A4 landscape;margin:8mm}
+@media print{
+  body.printing>*:not(#printRoot){display:none!important}
+  body.printing #printRoot{display:block!important}
+  html,body{background:#fff!important}
+}
+#printRoot{font-family:Arial,Helvetica,sans-serif;color:#1d2330;font-size:9pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+#printRoot .pg{break-after:page;page-break-after:always;display:flex;flex-direction:column;min-height:276mm}
+#printRoot .pg.land{page:land;min-height:190mm}
+#printRoot .pg:last-child{break-after:auto;page-break-after:auto}
+#printRoot .grow1{flex:1}
+#printRoot .ph{position:relative;display:flex;align-items:center;gap:4mm;height:20mm;padding:0 3mm;border-radius:1mm;overflow:hidden;
+  background:linear-gradient(100deg,#c9403b,#d9534f 50%,#e46f67);color:#fff;margin-bottom:4mm}
+#printRoot .pl,#printRoot .pr{width:15mm;height:15mm;background:#fff;border-radius:2.5mm;display:grid;place-items:center;overflow:hidden;flex:none;z-index:1}
+#printRoot .pl img,#printRoot .pr img{width:100%;height:100%;object-fit:cover}
+#printRoot .pt{flex:1;z-index:1}
+#printRoot .pk{font-size:6.5pt;font-weight:700;color:#ffe08a;letter-spacing:.2px}
+#printRoot .pn{font-size:17pt;font-weight:800;letter-spacing:.3px}
+#printRoot .pn span{color:#ffd65c;margin-left:2mm}
+#printRoot .ps{position:absolute;right:22mm;top:-4mm;width:11mm;height:30mm;transform:skewX(-28deg);background:linear-gradient(90deg,#f5c542 0 45%,transparent 45% 60%,#fff 60% 75%,transparent 75%)}
+#printRoot .sh{color:#c62828;font-size:9.5pt;margin:3.5mm 0 1.5mm;padding-bottom:.8mm;border-bottom:.5mm solid #c62828;letter-spacing:.3px}
+#printRoot table{border-collapse:collapse;width:100%}
+#printRoot td,#printRoot th{padding:.9mm 1.4mm;vertical-align:middle}
+#printRoot .b{font-weight:700}
+#printRoot .c{text-align:center}
+#printRoot .n{text-align:right}
+#printRoot .small{font-size:8pt}
+#printRoot .mut{color:#667085}
+#printRoot .foot{font-size:6.8pt;color:#667085;font-style:italic;margin-top:2mm;text-align:center}
+#printRoot .hint{font-size:7.5pt;font-style:italic;color:#475467;background:#f3f4f6;padding:2.5mm 3mm;margin-top:3mm}
+#printRoot .sigs{display:flex;justify-content:space-between;align-items:flex-end;margin-top:7mm;font-size:8.5pt}
+#printRoot .sigs>div{width:42%}
+#printRoot .sl{border-top:.3mm solid #1d2330;margin-bottom:.8mm}
+#printRoot .sk{font-size:6pt;color:#667085;text-transform:uppercase}
+/* Jahresplan */
+#printRoot table.jp th{font-size:6pt;color:#667085;text-transform:uppercase;text-align:left;border-bottom:.3mm solid #c62828}
+#printRoot table.jp td{border-bottom:.2mm solid #e3e6eb;font-size:8.3pt}
+#printRoot table.jp td.bz{background:#f3f4f6;font-weight:800;font-size:8pt;vertical-align:middle}
+#printRoot table.jp td.m{color:#667085}
+#printRoot table.jp tr.sp td{height:3mm;border:0;padding:0}
+/* Kommando / Gruppen */
+#printRoot table.kt td{border-bottom:.2mm solid #e3e6eb;font-size:7.5pt}
+#printRoot table.kt td.kf{color:#475467}
+#printRoot td.kd{color:#c62828;font-weight:700;text-align:center;font-size:7pt}
+#printRoot .zb{margin-top:3mm}
+#printRoot .zh{display:flex;align-items:center;background:#d9534f;color:#fff;height:8mm;margin-bottom:1.5mm}
+#printRoot .zn{background:#f5c542;color:#c62828;font-weight:900;font-size:14pt;width:12mm;height:100%;display:grid;place-items:center}
+#printRoot .zt{font-weight:800;padding-left:2mm}
+#printRoot .zk{font-weight:800;font-size:8.5pt;padding-right:2mm;text-align:right;line-height:1.1}
+#printRoot .zk small{display:block;font-size:5.5pt;color:#ffe08a}
+#printRoot .gr{display:grid;gap:2mm}
+#printRoot .gr.g2{grid-template-columns:1fr 1fr}#printRoot .gr.g3{grid-template-columns:1fr 1fr 1fr}#printRoot .gr.g1{grid-template-columns:1fr}
+#printRoot .gc{border:.2mm solid #d0d5dd}
+#printRoot .gh{font-weight:800;font-size:7.5pt;padding:.8mm 1.5mm;display:flex;justify-content:space-between}
+#printRoot .gh span{font-weight:400;color:#667085;font-size:6.5pt}
+#printRoot .gh b{background:#d9534f;color:#fff;padding:0 1.5mm;margin-left:1mm}
+#printRoot table.gt th{font-size:5.5pt;color:#667085;font-weight:400;text-align:left;border-bottom:.2mm solid #e3e6eb}
+#printRoot table.gt td{font-size:7.3pt;border-bottom:.2mm solid #eef0f2;padding:.55mm 1.2mm;height:4.3mm}
+#printRoot table.gt td.kz{font-size:5.5pt;color:#98a2b3;width:22%}
+#printRoot table.gt tr.gk td{background:#fff3c4}
+/* Verleseliste / Raster */
+#printRoot .vh{display:flex;justify-content:space-between;align-items:baseline;margin:1mm 0 1.5mm}
+#printRoot .vh b{color:#c62828;font-size:12pt}
+#printRoot .vh span{font-size:7.5pt;font-weight:700}
+#printRoot table.vl{table-layout:fixed}
+#printRoot table.vl th,#printRoot table.vl td{border:.2mm solid #b8bec8;height:5.2mm;padding:0 1mm;font-size:7.3pt;text-align:center}
+#printRoot table.vl th{background:#f3f4f6;font-size:6.5pt}
+#printRoot table.vl th.vn,#printRoot table.vl td.vn{text-align:left;width:52mm}
+#printRoot table.vl td{font-weight:700}
+#printRoot table.vl td.vn{font-weight:400}
+#printRoot table.vl tr.vs td{background:#d9534f;color:#fff;font-weight:800;text-align:left}
+#printRoot table.vl tr.hl td.vn{background:#fff3c4}
+#printRoot table.vl tr.gap td{border:0;height:2.5mm}
+#printRoot th.oth{color:#c62828}#printRoot th.son{background:#dff3e4!important}
+#printRoot table.ag th,#printRoot table.ag td{border:.2mm solid #c8cdd5;font-size:7pt;padding:.5mm 1mm;height:4.4mm}
+#printRoot table.ag th{background:#f3f4f6;font-size:6.3pt}
+#printRoot table.ag th.tt{font-size:5pt;font-weight:400;max-width:12mm;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#printRoot table.ag td.mk{text-align:center;font-weight:800;width:9mm}
+#printRoot td.mk.x{background:#e3f4e4;color:#2e7d32}#printRoot td.mk.e{background:#fff4d6;color:#b7791f}#printRoot td.mk.g{background:#ffe8d9;color:#d9480f}
+#printRoot tr.sum td{background:#f3f4f6;font-weight:700}
+/* Statistik */
+#printRoot table.st{margin-bottom:4mm}
+#printRoot table.st th{background:#d9534f;color:#fff;font-size:6.5pt;text-transform:uppercase;text-align:left;padding:1.2mm 1.4mm}
+#printRoot table.st th.n{text-align:right}
+#printRoot table.st td{border-bottom:.2mm solid #e3e6eb;font-size:7.8pt}
+#printRoot table.st tr.b td{font-weight:800;background:#f3f4f6}
+#printRoot table.st tr.red td{background:#fde2e1}#printRoot table.st tr.yel td{background:#fff3c4}
+#printRoot table.ks td{font-size:7pt;padding:.6mm 1.2mm}
+#printRoot .two{width:60%}
+/* Einsatzbericht */
+#printRoot .eb .lk{font-size:5.8pt;font-weight:700;text-transform:uppercase;color:#475467;margin-bottom:.6mm}
+#printRoot .frow{display:flex;gap:3mm;margin-bottom:2mm}
+#printRoot .fl .ln{height:6mm;background:#f3f4f6;border-bottom:.3mm solid #98a2b3}
+#printRoot .frow .fl:only-child .ln,#printRoot .frow .fl .ln{min-height:6mm}
+#printRoot .cb{font-size:7.3pt;line-height:1.45}
+#printRoot .c3{display:grid;grid-template-columns:1fr 1.25fr 1.15fr;gap:3mm}
+#printRoot .c4{display:grid;grid-template-columns:repeat(4,1fr);gap:3mm}
+#printRoot .c2{display:grid;grid-template-columns:1fr 1fr}
+#printRoot .row{display:flex;gap:4mm}
+#printRoot table.eg th{font-size:5.5pt;background:#f3f4f6;border:.2mm solid #c8cdd5;text-transform:uppercase;text-align:center;padding:.6mm}
+#printRoot table.eg td{border:.2mm solid #c8cdd5;height:5mm;font-size:7.5pt}
+#printRoot .bx{border:.2mm solid #c8cdd5;padding:1.5mm}
+#printRoot .ll{display:flex;gap:2mm;font-size:7.3pt;margin:1mm 0}
+#printRoot .ll span{flex:1;border-bottom:.2mm solid #98a2b3}
+#printRoot .eb .sh{margin-top:2.6mm}
+/* Einsatzbericht kompakt (muss auf eine Seite passen) */
+#printRoot .eb .sh{margin:2mm 0 1.2mm;font-size:9pt}
+#printRoot .eb .cb{line-height:1.28;font-size:7pt}
+#printRoot .eb table.eg td{height:4.4mm}
+#printRoot .eb .fl .ln{height:5mm;min-height:5mm}
+#printRoot .eb .frow{margin-bottom:1.4mm}
+#printRoot .eb .ph{margin-bottom:2.5mm}
+#printRoot .eb .sigs{margin-top:4mm}
+#printRoot .eb .hint{margin-top:2mm;padding:1.6mm 2.5mm}
+#printRoot .eb table.gt td{height:3.9mm;padding:.35mm 1.2mm}
+#printRoot .eb .zb{margin-top:2mm}
