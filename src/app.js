@@ -29,7 +29,7 @@ let persistTimer = null;
 function persist() {
   clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
-    IDB.set('session', { S: APP.S, bytes: APP.bytes, fileName: APP.fileName, dirty: APP.dirty, lastModified: APP.lastModified, od: APP.od ? { ...APP.od, conflict: false } : null, savedAt: Date.now() });
+    IDB.set('session', { S: APP.S, base: APP.base, bytes: APP.bytes, fileName: APP.fileName, dirty: APP.dirty, lastModified: APP.lastModified, savedAt: Date.now() });
     if (APP.handle) IDB.set('handle', APP.handle);
   }, 300);
 }
@@ -39,14 +39,14 @@ function toast(msg, ms = 2600) {
   setTimeout(() => t.remove(), ms);
 }
 function recalc() { APP.C = compute(APP.S); }
-function changed() { APP.dirty = true; recalc(); persist(); render(); if (APP.od) odSchedule(); }
+function changed() { APP.pending = null; APP.dirty = true; recalc(); persist(); render(); }
 
 /* ---------- Datei öffnen ---------- */
-async function loadBytes(bytes, name, handle, lastModified, od) {
+async function loadBytes(bytes, name, handle, lastModified) {
   const wb = await Workbook.open(bytes);
   const S = await readModel(wb);
+  assignIds(S); APP.base = clone(S); APP.pending = null;
   APP.S = S; APP.bytes = bytes; APP.fileName = name; APP.handle = handle || null; APP.lastModified = lastModified || 0; APP.dirty = false;
-  APP.od = od || null; APP.odStatus = od ? 'saved' : '';
   await extractLogos(wb);
   recalc();
   APP.view = 'start'; APP.sel = null;
@@ -95,48 +95,78 @@ async function extractLogos(wb) {
 }
 
 /* ---------- Speichern ---------- */
+const XLSM = 'application/vnd.ms-excel.sheet.macroEnabled.12';
+async function buildBlob() {
+  const wb = await Workbook.open(APP.bytes);
+  await writeModel(wb, APP.S);
+  return wb.build();
+}
+async function savedDone(blob) {
+  APP.bytes = await blob.arrayBuffer(); APP.base = clone(APP.S); APP.dirty = false; APP.pending = null;
+  recalc(); persist(); render();
+}
+function mergeMsg(rep, elsewhere) {
+  let t = elsewhere ? `Die Datei war inzwischen woanders geändert – zusammengeführt. Aus der App übernommen: ${rep.text()}.` : `Übernommen: ${rep.text()}.`;
+  if (rep.konflikte.length) t += `\n\nAn beiden Stellen geändert (Wert aus der App genommen):\n• ` + rep.konflikte.slice(0, 8).join('\n• ') + (rep.konflikte.length > 8 ? `\n• … und ${rep.konflikte.length - 8} weitere` : '');
+  return t;
+}
 async function saveFile(mode) {
   if (!APP.S) return;
-  let blob;
-  try {
-    const wb = await Workbook.open(APP.bytes);
-    await writeModel(wb, APP.S);
-    blob = await wb.build();
-  } catch (e) { console.error(e); alert('Speichern nicht möglich:\n' + e.message); return; }
-  const done = async () => {
-    APP.bytes = await blob.arrayBuffer(); APP.dirty = false; persist(); render();
-  };
-  if (mode !== 'download' && mode !== 'share' && APP.handle && APP.handle.createWritable) {
+  // PC: direkt in die Datei (vorher automatisch mit dem aktuellen Stand zusammenführen)
+  if (mode === 'direct' && APP.handle && APP.handle.createWritable) {
     try {
       if ((await APP.handle.queryPermission({ mode: 'readwrite' })) !== 'granted' && (await APP.handle.requestPermission({ mode: 'readwrite' })) !== 'granted') throw new Error('Keine Schreibberechtigung');
       const cur = await APP.handle.getFile();
+      let blob, msg = '';
       if (APP.lastModified && cur.lastModified > APP.lastModified + 2000) {
-        if (!confirm('Die Datei wurde inzwischen woanders geändert (z. B. am Handy oder in Excel).\nTrotzdem überschreiben? Änderungen von dort gehen dann verloren.\n\nTipp: Abbrechen, Datei neu öffnen und die Eingaben nochmals machen.')) return;
-      }
+        const r = await mergeWithFile(await cur.arrayBuffer());
+        APP.S = r.S; blob = r.blob; msg = mergeMsg(r.rep, r.changedElsewhere);
+      } else blob = await buildBlob();
       const w = await APP.handle.createWritable(); await w.write(blob); await w.close();
       APP.lastModified = (await APP.handle.getFile()).lastModified;
-      await done(); toast('Gespeichert in „' + APP.fileName + '“ ✓'); return;
-    } catch (e) { console.warn(e); toast('Direktes Speichern nicht möglich – Datei wird heruntergeladen.'); }
+      await savedDone(blob);
+      if (msg) alert(msg); else toast('Gespeichert in „' + APP.fileName + '“ ✓');
+      return;
+    } catch (e) { console.warn(e); toast('Direktes Speichern nicht möglich – bitte „Abgleichen und speichern“ verwenden.', 5000); saveMenu(true); return; }
   }
-  const file = new File([blob], APP.fileName || 'Jahresplan.xlsm', { type: 'application/vnd.ms-excel.sheet.macroEnabled.12' });
+  let blob = APP.pending;
+  if (!blob) { try { blob = await buildBlob(); } catch (e) { console.error(e); alert('Speichern nicht möglich:\n' + e.message); return; } }
+  deliver(blob, mode);
+}
+async function deliver(blob, mode) {
+  const file = new File([blob], APP.fileName || 'Jahresplan.xlsm', { type: XLSM });
   if (mode === 'share' && navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: APP.fileName }); await done(); toast('Geteilt – in OneDrive / Google Drive ablegen und die alte Datei ersetzen.', 5000); return; }
+    try { await navigator.share({ files: [file], title: APP.fileName }); await savedDone(blob); toast('Im Teilen-Menü „In Dateien sichern“ → OneDrive → „Ersetzen“.', 5000); return; }
     catch (e) { if (e.name === 'AbortError') return; }
   }
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-  await done();
-  toast('Heruntergeladen: ' + file.name + ' – bitte in OneDrive / Google Drive die alte Datei damit ersetzen.', 6000);
+  await savedDone(blob);
+  toast('Heruntergeladen: ' + file.name + ' – in OneDrive / Google Drive die alte Datei damit ersetzen.', 6000);
 }
-function saveMenu() {
-  const canDirect = APP.handle && APP.handle.createWritable;
-  const canShare = !!(navigator.canShare && window.File && navigator.canShare({ files: [new File(['x'], 'a.xlsm', { type: 'application/vnd.ms-excel.sheet.macroEnabled.12' })] }));
+/* Handy: aktuelle Datei aus OneDrive wählen → zusammenführen → speichern */
+async function onMergeInput(f) {
+  if (!f) return;
+  try {
+    const r = await mergeWithFile(await f.arrayBuffer());
+    APP.S = r.S; APP.pending = r.blob; APP.fileName = f.name; recalc(); render();
+    const canShare = navigator.canShare && navigator.canShare({ files: [new File([r.blob], f.name, { type: XLSM })] });
+    dialog('Abgeglichen ✓', `<p style="margin-top:0;white-space:pre-line">${esc(mergeMsg(r.rep, r.changedElsewhere))}</p>
+      <p class="small mut">Jetzt in OneDrive sichern: im Teilen-Menü <b>„In Dateien sichern“</b> → OneDrive → denselben Ordner → <b>„Ersetzen“</b>.</p>`,
+      `${canShare ? '<button class="btn pri" data-a="save-share">Teilen → OneDrive</button>' : ''}<span class="grow"></span><button class="btn ${canShare ? '' : 'pri'}" data-a="save-download">Herunterladen</button>`);
+  } catch (e) { console.error(e); alert('Abgleich nicht möglich:\n' + e.message); }
+  $('#mergeIn').value = '';
+}
+function saveMenu(noDirect) {
+  const canDirect = !noDirect && APP.handle && APP.handle.createWritable;
   dialog('Speichern', `
-    <p class="mut small" style="margin-top:0">Die Excel-Datei wird mit allen Änderungen neu geschrieben – Makros, Formeln, Formate und Druckblätter bleiben erhalten.</p>
-    ${canDirect ? `<button class="btn pri block" data-a="save-direct" style="margin-bottom:8px">In „${esc(APP.fileName)}“ speichern</button>` : ''}
-    ${canShare ? `<button class="btn ${canDirect ? '' : 'pri'} block" data-a="save-share" style="margin-bottom:8px">Teilen → OneDrive / Google Drive</button>` : ''}
-    <button class="btn block" data-a="save-download">Herunterladen (.xlsm)</button>
-    <p class="mut small">Am Handy: „Teilen“ wählen und die Datei in OneDrive bzw. Google Drive an derselben Stelle speichern (alte Datei ersetzen).<br>Am PC (Edge/Chrome): direkt speichern überschreibt die Datei im OneDrive-Ordner.</p>`, '');
+    ${canDirect ? `<button class="btn pri block" data-a="save-direct" style="margin-bottom:8px">In „${esc(APP.fileName)}“ speichern</button>
+      <p class="mut small">Wurde die Datei inzwischen woanders geändert, werden beide Stände automatisch zusammengeführt.</p>` : `
+    <button class="btn pri block" data-a="save-merge" style="margin-bottom:6px">Abgleichen und speichern</button>
+    <p class="mut small" style="margin-top:0">Du wählst die <b>aktuelle Datei aus OneDrive</b> – die App trägt nur deine Änderungen darüber ein. So gehen Eingaben vom PC oder einem anderen Handy nicht verloren.</p>`}
+    <details class="small" style="margin-top:6px"><summary class="mut">Ohne Abgleich speichern</summary>
+      <p class="mut">Nur verwenden, wenn die Datei sicher nirgends sonst geändert wurde – sonst gehen Änderungen von dort verloren.</p>
+      <div class="row"><button class="btn sm" data-a="save-share">Teilen</button><button class="btn sm" data-a="save-download">Herunterladen</button></div></details>`, '');
 }
 
 /* ---------- Dialog ---------- */
@@ -166,8 +196,7 @@ function render() {
   const S = APP.S, C = APP.C;
   $('#hdrSub').innerHTML = S ? `${esc(APP.fileName)}${APP.dirty ? '<span class="dirty-dot" title="Nicht gespeicherte Änderungen"></span> <span>nicht gespeichert</span>' : ' · gespeichert'}` : 'Keine Datei geöffnet';
   $('#btnSave').classList.toggle('hidden', !S);
-  $('#btnSave').textContent = 'Speichern';
-  if (APP.od) renderStatus();
+  $('#btnSave').textContent = APP.dirty ? 'Speichern' : 'Speichern';
   if (APP.logos.left) $('#hdrLogo').innerHTML = `<img src="${APP.logos.left}" alt="">`;
   const nav = $('#tabs'), bot = $('#bottom');
   if (!S) { nav.innerHTML = ''; bot.innerHTML = ''; $('#main').innerHTML = startScreen(); return; }
@@ -186,9 +215,7 @@ function startScreen() {
     <div class="big">Übungsbuch der Feuerwehr</div>
     <p class="mut">Öffne deine Excel-Datei (z. B. <b>Jahresplan_2027.xlsm</b>) aus OneDrive oder Google Drive. Die App liest Mitglieder, Übungen, Kreuzerl und Gutpunkte – und schreibt beim Speichern alles wieder in dieselbe Datei.</p>
     <div class="drop" id="drop">
-      <button class="btn pri" data-a="od-pick" style="font-size:17px;padding:14px 22px;margin-bottom:8px">☁︎ Aus OneDrive öffnen</button><br>
-      <span class="mut small">automatisch speichern – ohne Speichern-Knopf</span><br><br>
-      <button class="btn" data-a="open">Datei vom Gerät öffnen</button>
+      <button class="btn pri" data-a="open" style="font-size:17px;padding:14px 22px">Excel-Datei öffnen</button>
       <p class="mut small" style="margin-bottom:0">oder Datei hierher ziehen</p>
     </div>
     <div id="restore"></div>
@@ -358,7 +385,7 @@ function uebSave(i) {
   if (u.art === '' && !confirm('Ohne Übungsart erscheint die Übung nirgends. Trotzdem speichern?')) return;
   if (i === '' || i === undefined) {
     if (S.uebungen.length >= 300) { alert('Maximal 300 Übungen.'); return; }
-    S.uebungen.push(u);
+    u._id = newId('u'); S.uebungen.push(u);
   } else {
     const old = S.uebungen[+i];
     const oldSheets = sheetsForUebung(S, old).map((d) => d.name);
@@ -368,7 +395,7 @@ function uebSave(i) {
       if (!other) moveDateKreuzerl(S, old.datum, u.datum, oldSheets);
       for (const g of S.gutpunkte) if (g.datum === old.datum && isNum(u.datum)) g.datum = u.datum;
     }
-    S.uebungen[+i] = u;
+    u._id = old._id; S.uebungen[+i] = u;
   }
   closeDlg(); changed(); toast('Übung gespeichert');
 }
@@ -428,11 +455,11 @@ function mitSave(i) {
   if (dup) { alert('Diesen Namen gibt es schon. Namen müssen eindeutig sein (z. B. Vorname mit „jun.“ ergänzen).'); return; }
   if (i === '' || i === undefined) {
     if (S.members.length >= 150) { alert('Maximal 150 Mitglieder.'); return; }
-    S.members.push(m);
+    m._id = newId('m'); S.members.push(m);
   } else {
     const old = S.members[+i];
     renameMemberKreuzerl(S, old.nach, old.vor, m.nach, m.vor);
-    S.members[+i] = m;
+    m._id = old._id; S.members[+i] = m;
   }
   closeDlg(); changed(); toast('Gespeichert');
 }
@@ -549,8 +576,7 @@ function viewEinst() {
     <div class="row">${S.kommando.fahrzeuge.map((f) => `<input data-a="fzg" data-r="${f.r}" value="${esc(f.name)}" style="width:120px;border:1px solid var(--line);border-radius:8px;padding:8px">`).join('')}</div></div>
   <div class="card"><h2>Datencheck</h2>${C.check.map((c) => `<div class="row small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span style="width:20px">${c.ok ? '✅' : '⚠️'}</span><b class="grow">${esc(c.label)}</b><span class="mut">${esc(c.msg)}</span></div>`).join('')}</div>
   <div class="card"><h2>Datei</h2><p class="small mut" style="margin-top:0">Geöffnet: <b>${esc(APP.fileName)}</b>${APP.handle ? ' (direktes Speichern möglich)' : ''}</p>
-    <p class="small" style="margin:0 0 8px">${APP.od ? `☁︎ Verbunden mit OneDrive${OD.account ? ' (' + esc(OD.account.username) + ')' : ''} – Änderungen werden automatisch gespeichert.` : 'Nicht mit OneDrive verbunden – speichern über „Speichern“.'}</p>
-    <div class="row"><button class="btn" data-a="od-pick">☁︎ Aus OneDrive öffnen</button><button class="btn" data-a="od-setup">OneDrive-Einstellungen</button>${APP.od ? '<button class="btn" data-a="od-reload">Neu laden aus OneDrive</button>' : ''}</div><div class="row" style="margin-top:8px"><button class="btn" data-a="open">Datei vom Gerät öffnen</button><button class="btn" data-a="save-download">Kopie herunterladen</button><button class="btn pri" data-a="ny-form">Neues Jahr anlegen</button><button class="btn danger" data-a="close-file">Datei schließen</button></div>
+    <div class="row"><button class="btn" data-a="open">Andere Datei öffnen</button><button class="btn" data-a="save-download">Kopie herunterladen</button><button class="btn pri" data-a="ny-form">Neues Jahr anlegen</button><button class="btn danger" data-a="close-file">Datei schließen</button></div>
     <p class="mut small">Wichtig: Wird die Datei gleichzeitig in Excel geändert, gewinnt der zuletzt gespeicherte Stand. Vor dem Arbeiten am besten immer die aktuelle Datei öffnen.</p></div>`;
 }
 function viewMehr() {
@@ -640,16 +666,10 @@ document.addEventListener('click', async (e) => {
   switch (a) {
     case 'open': closeDlg(); openFile(); break;
     case 'go': APP.view = el.dataset.v; render(); window.scrollTo(0, 0); break;
-    case 'save': if (APP.od) { odSaveNow(); } else saveMenu(); break;
-    case 'od-pick': closeDlg(); if (APP.dirty && !APP.od && !confirm('Es gibt nicht gespeicherte Änderungen. Trotzdem eine andere Datei öffnen?')) break; odPick(); break;
-    case 'od-setup': odSetup(); break;
-    case 'od-login': odLoginFromForm(); break;
-    case 'od-logout': closeDlg(); await OD.logout(); break;
-    case 'od-open': odOpen(el.dataset.d, el.dataset.i); break;
-    case 'od-reload': closeDlg(); if (APP.od) { const o = APP.od; APP.dirty = false; await odOpen(o.driveId, o.itemId); } break;
-    case 'od-force': closeDlg(); if (APP.od) { APP.od.conflict = false; odSaveNow(true); } break;
+    case 'save': saveMenu(); break;
     case 'save-direct': closeDlg(); saveFile('direct'); break;
     case 'save-share': closeDlg(); saveFile('share'); break;
+    case 'save-merge': $('#mergeIn').click(); break;
     case 'save-download': closeDlg(); saveFile('download'); break;
     case 'dlg-close': closeDlg(); break;
     case 'att-open': APP.sel = +i; APP.view = 'anw'; APP.attMode = 'liste'; render(); window.scrollTo(0, 0); break;
@@ -671,7 +691,7 @@ document.addEventListener('click', async (e) => {
     case 'gp-del': if (confirm('Gutpunkt entfernen?')) { APP.S.gutpunkte.splice(+i, 1); changed(); } break;
     case 'ausw': APP.ausw = el.dataset.k; render(); break;
     case 'print': doPrint(el.dataset.p); break;
-    case 'close-file': if (!APP.dirty || confirm('Es gibt nicht gespeicherte Änderungen. Trotzdem schließen?')) { APP.S = null; APP.bytes = null; APP.dirty = false; APP.od = null; await IDB.del('session'); await IDB.del('handle'); render(); } break;
+    case 'close-file': if (!APP.dirty || confirm('Es gibt nicht gespeicherte Änderungen. Trotzdem schließen?')) { APP.S = null; APP.bytes = null; APP.dirty = false; await IDB.del('session'); await IDB.del('handle'); render(); } break;
     case 'restore': await restoreSession(); break;
     case 'ny-form': newYearForm(); break;
     case 'ny-create': newYearCreate(); break;
@@ -705,8 +725,7 @@ window.addEventListener('beforeunload', (e) => { if (APP.dirty) { e.preventDefau
 async function restoreSession() {
   const s = await IDB.get('session');
   if (!s) return;
-  APP.S = s.S; APP.bytes = s.bytes; APP.fileName = s.fileName; APP.dirty = s.dirty; APP.lastModified = s.lastModified || 0;
-  APP.od = s.od || null; APP.odStatus = APP.od ? (APP.dirty ? 'pending' : 'saved') : '';
+  APP.S = s.S; assignIds(APP.S); APP.base = s.base || clone(s.S); APP.pending = null; APP.bytes = s.bytes; APP.fileName = s.fileName; APP.dirty = s.dirty; APP.lastModified = s.lastModified || 0;
   APP.handle = (await IDB.get('handle')) || null;
   try { await extractLogos(await Workbook.open(APP.bytes)); } catch { /* egal */ }
   recalc(); render();
@@ -715,16 +734,9 @@ async function restoreSession() {
 
 async function init() {
   $('#fileIn').addEventListener('change', (e) => onFileInput(e.target.files[0]));
+  $('#mergeIn').addEventListener('change', (e) => onMergeInput(e.target.files[0]));
   render();
-  await OD.init();
-  const after = LS.get('od.after'); LS.set('od.after', '');
   const s = await IDB.get('session');
-  // OneDrive-Datei automatisch wieder öffnen (immer den aktuellen Stand)
-  if (s && s.S && s.od && OD.account) {
-    if (s.dirty) { await restoreSession(); odSchedule(800); } else if (await odOpen(s.od.driveId, s.od.itemId, true)) { /* geladen */ } else await restoreSession();
-    return;
-  }
-  if (after === 'pick' && OD.account) { odPick(); }
   if (s && s.S) {
     const when = new Date(s.savedAt).toLocaleString('de-AT');
     const box = $('#restore');

@@ -21,7 +21,11 @@ Eine Web-App (eine einzige HTML-Datei, läuft auch offline) zum Pflegen der Exce
 3. Eintragen.
 4. **Speichern**:
    - PC (Edge/Chrome): „In … speichern“ überschreibt die Datei direkt im OneDrive-Ordner.
-   - Handy: „Teilen → OneDrive / Google Drive“ und die alte Datei ersetzen, oder „Herunterladen“.
+   - Handy: **„Abgleichen und speichern“** → aktuelle Datei aus OneDrive wählen → die App trägt nur die eigenen
+     Änderungen über den aktuellen Stand ein → Teilen → „In Dateien sichern“ → OneDrive → „Ersetzen“.
+     So gehen Eingaben vom PC oder einem anderen Handy nicht verloren.
+   - PC: wurde die Datei inzwischen geändert, wird beim Speichern automatisch zusammengeführt.
+   - Wurde dasselbe Kreuzerl/Feld an beiden Stellen geändert, gilt der Wert aus der App (die App zeigt diese Fälle an).
 
 Ungespeicherte Änderungen bleiben im Browser erhalten („Letzten Stand öffnen“).
 Es wird nichts hochgeladen – die Daten bleiben auf dem Gerät.
@@ -52,6 +56,7 @@ Nicht gleichzeitig in Excel und in der App ändern – es gewinnt der zuletzt ge
 ```
 src/xlsx.js    XLSX lesen/patchen (JSZip)
 src/model.js   Datenmodell + Rechenlogik (Nachbau der Formeln)
+src/merge.js   Zusammenführen (Stand beim Öffnen / App / aktuelle Datei)
 src/app.js     Oberfläche
 src/print.js   Druckansichten
 python3 build.py   → Uebungsbuch.html (alles eingebettet, offline lauffähig)
@@ -63,15 +68,3 @@ https://stefanunterweger-dot.github.io/ff-bungspflege-dashboard/
 
 Einmalig im Repo: Settings → Pages → Branch `main`, Ordner `/ (root)` → Save.
 
-## Direkt in OneDrive (automatisch speichern)
-
-Mit „☁︎ Aus OneDrive öffnen“ meldet sich die App mit dem Microsoft-Konto an (Microsoft Graph, `Files.ReadWrite`),
-öffnet die `.xlsm` direkt aus OneDrive und schreibt jede Änderung nach ca. 3 Sekunden automatisch zurück.
-Wurde die Datei inzwischen woanders geändert, fragt die App nach (neu laden oder eigenen Stand speichern).
-OneDrive hebt alte Versionen auf (Versionsverlauf).
-
-Einmalig nötig: App-Registrierung in Microsoft Entra
-- Kontotypen: für privates OneDrive „beliebiges Organisationsverzeichnis und persönliche Microsoft-Konten“
-- Plattform „Single-Page-Anwendung“, Umleitungs-URI `https://stefanunterweger-dot.github.io/ff-bungspflege-dashboard/`
-- API-Berechtigung Microsoft Graph (delegiert): `Files.ReadWrite`, `User.Read`
-- Client-ID in der App unter Einstellungen → OneDrive-Einstellungen eintragen
