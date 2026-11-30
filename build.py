@@ -12,4 +12,5 @@ for a, b in [('/*CSS*/', css), ('/*JSZIP*/', jszip), ('/*JS*/', js.replace('</sc
     html = html.replace(a, b, 1)
 out = root / 'Uebungsbuch.html'
 out.write_text(html, encoding='utf-8')
+(root / 'index.html').write_text(html, encoding='utf-8')  # für GitHub Pages
 print(out, len(html) // 1024, 'KB')
