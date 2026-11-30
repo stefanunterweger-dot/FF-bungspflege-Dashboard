@@ -4,6 +4,8 @@
    ===================================================================== */
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const LOGOS_HTML = '__LOGOS_JS__';
+const LOGO_SRC = [...LOGOS_HTML.matchAll(/src="([^"]+)"/g)].map((m) => m[1]); // [Wappen, Flamme]
 const APP = {
   S: null, C: null, bytes: null, fileName: '', handle: null, lastModified: 0, dirty: false,
   view: 'start', sel: null, attMode: 'liste', attSheet: 'Z1', ausw: 'ja', memberQ: '', logos: {},
@@ -90,6 +92,7 @@ async function extractLogos(wb) {
       APP.logos.left = crop(Math.round(h * 0.02));
       APP.logos.right = crop(banner.width - w - Math.round(h * 0.02));
     }
+    if (LOGO_SRC.length === 2) { APP.logos.left = LOGO_SRC[1]; APP.logos.right = LOGO_SRC[0]; }
     if (stamp) APP.logos.stamp = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(stamp); });
   } catch (e) { console.warn('Logos', e); }
 }
@@ -179,13 +182,22 @@ function dialog(title, body, foot, onOpen) {
 function closeDlg() { const d = $('#dlg'); if (d.open) d.close(); }
 
 /* ---------- Icons ---------- */
+const svg = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const IC = {
-  start: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
-  anw: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg>',
-  ueb: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
-  mit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="4"/><path d="M1 21v-1a7 7 0 0 1 14 0v1"/><path d="M17 11a4 4 0 0 0 0-8M23 21v-1a7 7 0 0 0-5-6.7"/></svg>',
-  mehr: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>',
+  start: svg('<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>'),
+  anw: svg('<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/>'),
+  ueb: svg('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01"/>'),
+  mit: svg('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>'),
+  mehr: svg('<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>'),
+  gut: svg('<path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"/>'),
+  ausw: svg('<path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/>'),
+  druck: svg('<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>'),
+  einst: svg('<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>'),
+  save: svg('<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/>'),
+  chev: svg('<path d="m9 18 6-6-6-6"/>'),
+  file: svg('<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M8 13h2M8 17h2M14 13h2M14 17h2"/>'),
 };
+const TITLES = { start: 'Übersicht', anw: 'Anwesenheit', ueb: 'Übungen', mit: 'Mitglieder', gut: 'Gutpunkte', ausw: 'Auswertung', druck: 'Drucken', einst: 'Einstellungen' };
 const VIEWS = [
   ['start', 'Übersicht'], ['anw', 'Anwesenheit'], ['ueb', 'Übungen'], ['mit', 'Mitglieder'], ['gut', 'Gutpunkte'],
   ['ausw', 'Auswertung'], ['druck', 'Drucken / PDF'], ['einst', 'Einstellungen'],
@@ -194,33 +206,38 @@ const VIEWS = [
 /* ---------- Grundgerüst ---------- */
 function render() {
   const S = APP.S, C = APP.C;
-  $('#hdrSub').innerHTML = S ? `${esc(APP.fileName)}${APP.dirty ? '<span class="dirty-dot" title="Nicht gespeicherte Änderungen"></span> <span>nicht gespeichert</span>' : ' · gespeichert'}` : 'Keine Datei geöffnet';
-  $('#btnSave').classList.toggle('hidden', !S);
-  $('#btnSave').textContent = APP.dirty ? 'Speichern' : 'Speichern';
-  if (APP.logos.left) $('#hdrLogo').innerHTML = `<img src="${APP.logos.left}" alt="">`;
-  const nav = $('#tabs'), bot = $('#bottom');
-  if (!S) { nav.innerHTML = ''; bot.innerHTML = ''; $('#main').innerHTML = startScreen(); return; }
-  nav.innerHTML = VIEWS.map(([k, l]) => `<button data-a="go" data-v="${k}" class="${APP.view === k ? 'on' : ''}">${l}${k === 'ausw' && C.zuWenig.length ? ` <span class="badge">${C.zuWenig.length}</span>` : ''}</button>`).join('');
+  document.body.classList.toggle('nofile', !S);
+  const org = S ? orgName() : '';
+  $('#hdrTitle').textContent = S && org ? 'FF ' + org : 'Übungsbuch';
+  $('#hdrSub').innerHTML = S ? `Übungsbuch · ${esc(APP.fileName)} · ${APP.dirty ? '<span class="dirty-dot"></span>nicht gespeichert' : 'gespeichert'}` : '';
+  const sb = $('#btnSave');
+  sb.classList.toggle('hidden', !S); sb.classList.toggle('dirty', !!APP.dirty);
+  sb.innerHTML = `${IC.save}<span>Speichern</span>`;
+  const bot = $('#bottom');
+  if (!S) { bot.innerHTML = ''; $('#main').innerHTML = startScreen(); return; }
+  if (APP.view === 'mehr') APP.view = 'start';
   const more = ['gut', 'ausw', 'druck', 'einst'].includes(APP.view);
   bot.innerHTML = [['start', 'Übersicht', IC.start], ['anw', 'Anwesenheit', IC.anw], ['ueb', 'Übungen', IC.ueb], ['mit', 'Mitglieder', IC.mit], ['mehr', 'Mehr', IC.mehr]]
-    .map(([k, l, i]) => `<button data-a="go" data-v="${k}" class="${APP.view === k || (k === 'mehr' && more) ? 'on' : ''}">${i}<span>${l}</span></button>`).join('');
-  const fn = { start: viewStart, anw: viewAnw, ueb: viewUeb, mit: viewMit, gut: viewGut, ausw: viewAusw, druck: viewDruck, einst: viewEinst, mehr: viewMehr }[APP.view] || viewStart;
-  $('#main').innerHTML = fn();
+    .map(([k, l, i]) => `<button data-a="${k === 'mehr' ? 'mehr' : 'go'}" data-v="${k}" class="${APP.view === k || (k === 'mehr' && more) ? 'on' : ''}">${i}<span>${l}</span></button>`).join('');
+  const fn = { start: viewStart, anw: viewAnw, ueb: viewUeb, mit: viewMit, gut: viewGut, ausw: viewAusw, druck: viewDruck, einst: viewEinst }[APP.view] || viewStart;
+  const aside = APP.view === 'ausw' && C.zuWenig.length ? `<span class="aside">${C.zuWenig.length} zu wenig</span>` : APP.view === 'start' ? `<span class="aside">${C.jahr}</span>` : '';
+  $('#main').innerHTML = `<h1 class="page-title">${TITLES[APP.view] || ''}${aside}</h1>` + fn();
   const ps = $('#picker .on'); if (ps) ps.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
 
 function startScreen() {
-  return `<div class="start">
-    <div style="font-size:54px">🚒</div>
-    <div class="big">Übungsbuch der Feuerwehr</div>
-    <p class="mut">Öffne deine Excel-Datei (z. B. <b>Jahresplan_2027.xlsm</b>) aus OneDrive oder Google Drive. Die App liest Mitglieder, Übungen, Kreuzerl und Gutpunkte – und schreibt beim Speichern alles wieder in dieselbe Datei.</p>
-    <div class="drop" id="drop">
-      <button class="btn pri" data-a="open" style="font-size:17px;padding:14px 22px">Excel-Datei öffnen</button>
-      <p class="mut small" style="margin-bottom:0">oder Datei hierher ziehen</p>
-    </div>
+  return `<div class="hero">
+    <div class="plaque">${LOGOS_HTML}</div>
+    <div class="kicker">Freiwillige Feuerwehr</div>
+    <h1>Übungsbuch</h1>
+    <div class="sub">Mitglieder · Übungen · Anwesenheit · Auswertung</div>
+  </div>
+  <div class="start-card drop" id="drop">
+    <button class="btn pri block" data-a="open">${IC.file} Excel-Datei öffnen</button>
+    <p class="mut small" style="margin:0">Die <b>.xlsm</b> aus OneDrive oder Google Drive wählen (oder hierher ziehen). Beim Speichern wird alles wieder in dieselbe Datei geschrieben.</p>
     <div id="restore"></div>
-    <p class="mut small">Die Daten bleiben auf deinem Gerät – es wird nichts hochgeladen.</p>
-  </div>`;
+  </div>
+  <p class="start-foot mut small">Die Daten bleiben auf deinem Gerät – es wird nichts hochgeladen.</p>`;
 }
 
 /* ---------- Übersicht ---------- */
@@ -246,7 +263,7 @@ function viewStart() {
     <div class="kpi"><div class="v">${ex.filter((u) => u.datum <= C.today).length} / ${ex.length}</div><div class="l">Termine bis heute</div></div>
     <div class="kpi"><div class="v">${pct(C.jaTotal.F)}</div><div class="l">Beteiligung bisher</div></div>
     <div class="kpi"><div class="v">${xround(C.jaTotal.H)}</div><div class="l">Stunden</div></div>
-    <div class="kpi" data-a="go" data-v="ausw" style="cursor:pointer"><div class="v" style="color:${C.zuWenig.length ? 'var(--red)' : 'var(--x)'}">${C.zuWenig.length}</div><div class="l">Zu wenig Übungen</div></div>
+    <div class="kpi" data-a="go" data-v="ausw" style="cursor:pointer"><div class="v" style="color:${C.zuWenig.length ? 'var(--brand-ink)' : 'var(--success-ink)'}">${C.zuWenig.length}</div><div class="l">Zu wenig Übungen</div></div>
   </div>
   ${todo.length ? `<div class="card"><h2>Noch nicht abgehakt <span class="badge">${todo.length}</span></h2><div class="list">${todo.map((u) => uebLi(u, 'att')).join('')}</div></div>` : ''}
   <div class="card"><h2>Nächste Termine</h2>${next.length ? `<div class="list">${next.map((u) => uebLi(u, 'att')).join('')}</div>` : '<div class="empty">Keine weiteren Termine eingetragen.</div>'}</div>
@@ -258,7 +275,7 @@ function uebLi(u, action) {
   const mk = uebungMarks(u);
   const info = [weekday(u.datum), fmtTime(u.zeit), u.thema, u.ort].filter(Boolean).join(' · ');
   return `<div class="li" data-a="${action === 'att' && mk.sheets.length ? 'att-open' : 'ueb-edit'}" data-i="${u.row}">${dateBox(u.datum, past)}
-    <div class="main"><div class="t">${artChip(u)} ${mk.todo ? '<span class="chip" style="background:#fdecec;color:#9e1b1b">offen</span>' : ''}</div><div class="s">${esc(info) || '&nbsp;'}</div></div>
+    <div class="main"><div class="t">${artChip(u)} ${mk.todo ? '<span class="chip red">offen</span>' : ''}</div><div class="s">${esc(info) || '&nbsp;'}</div></div>
     ${mk.sheets.length ? `<div class="mut small">${mk.n ? mk.n + ' ✓' : ''}</div>` : ''}</div>`;
 }
 function jaTable() {
@@ -312,7 +329,7 @@ function viewAnw() {
       ${gps.length ? gps.map((g) => `<div class="att"><div class="nm"><div class="t">${esc(g.kamerad)}</div><div class="s">${esc(g.zug || '')} · zählt: ${esc(g.zaehlt)}</div></div><button class="btn sm danger" data-a="gp-del" data-i="${g.row}">Entfernen</button></div>`).join('') : '<div class="mut small">Keine Gäste.</div>'}</div>`;
   }
   const past = u.datum <= C.today;
-  return head + picker + `<div class="card" style="border-left:4px solid var(--red)">
+  return head + picker + `<div class="card" style="border-left:4px solid var(--brand-ink)">
     <div class="row"><div class="grow"><div style="font-size:18px;font-weight:800">${weekday(u.datum)}, ${fmtDate(u.datum)} ${u.zeit !== '' ? '· ' + esc(fmtTime(u.zeit)) : ''}</div>
     <div class="mut">${artChip(u)} ${esc([u.thema, u.gest, u.ort].filter(Boolean).join(' · '))}</div></div>
     <button class="btn sm" data-a="ueb-edit" data-i="${u.row}">Bearbeiten</button></div>
@@ -336,7 +353,7 @@ function attGrid() {
   const th = L.cols.map((c) => `<th class="dc ${c.other ? 'oth' : ''} ${c.sonder ? 'son' : ''}" title="${esc(c.art + ' ' + (c.thema || ''))}">${fmtShort(c.date)}</th>`).join('');
   const rows = L.rows.map((m, i) => {
     const s = L.stats[i];
-    return `<tr><td class="nm" style="${s.res ? 'color:var(--x)' : ''}">${esc(m.nach)} ${esc(m.vor)}</td><td class="n">${s.E}</td><td class="n">${s.F}</td><td class="n">${s.G}</td><td class="n">${pct(s.H)}</td>
+    return `<tr><td class="nm" style="${s.res ? 'color:var(--success-ink)' : ''}">${esc(m.nach)} ${esc(m.vor)}</td><td class="n">${s.E}</td><td class="n">${s.F}</td><td class="n">${s.G}</td><td class="n">${pct(s.H)}</td>
       ${L.cols.map((c) => { const v = c.marks[i]; return `<td class="m ${v}" data-a="cycle" data-k="${esc(`${L.def.name}|${m.nach}|${m.vor}|${c.date}`)}">${v.toUpperCase()}</td>`; }).join('')}</tr>`;
   }).join('');
   return sel + `<div class="tw"><table class="t grid"><thead><tr><th class="nm">Name</th><th class="n">Soll</th><th class="n">Teiln.</th><th class="n">Ent.</th><th class="n">Bet.</th>${th}</tr></thead><tbody>${rows}
@@ -422,8 +439,8 @@ function viewMit() {
   ${Object.entries(groups).map(([g, ms]) => `<div class="card"><h2>${esc(g)} <span class="mut" style="font-weight:400">(${ms.length})</span></h2><div class="list">${ms.map((m) => {
     const k = kam[m.i];
     const sub = [str(m.gruppe) ? 'Gruppe ' + m.gruppe : '', m.funktion, ...tags(m), m.bem].filter(Boolean).join(' · ');
-    return `<div class="li" data-a="mit-edit" data-i="${m.i}"><div class="main"><div class="t" style="${eq(m.reserve, 'Ja') ? 'color:var(--x)' : ''}">${esc(m.nach)} ${esc(m.vor)}</div><div class="s">${esc(sub)}</div></div>
-      ${k && isNum(k.T) ? `<span class="chip" style="${k.color === 2 ? 'background:#fdecec;color:#9e1b1b' : k.color === 1 ? 'background:#fff4d6;color:#8a5b00' : 'background:#e3f4e4;color:#1b7a3a'}">${pct(k.T)}</span>` : ''}</div>`;
+    return `<div class="li" data-a="mit-edit" data-i="${m.i}"><div class="main"><div class="t" style="${eq(m.reserve, 'Ja') ? 'color:var(--success-ink)' : ''}">${esc(m.nach)} ${esc(m.vor)}</div><div class="s">${esc(sub)}</div></div>
+      ${k && isNum(k.T) ? `<span class="chip ${k.color === 2 ? 'red' : k.color === 1 ? 'yel' : 'grn'}">${pct(k.T)}</span>` : ''}</div>`;
   }).join('')}</div></div>`).join('') || '<div class="card empty">Keine Treffer.</div>'}`;
 }
 function mitForm(i) {
@@ -480,7 +497,7 @@ function viewGut() {
   <div class="note small">Gutpunkt = ein Kamerad besucht eine Atemschutz-, Maschinisten- oder Einsatzgruppenübung, ohne in diesem Bereich eingeteilt zu sein. Zählt in seinem Zug als besuchte Übung. „Zählt = nein“: der Kamerad ist in dem Bereich – dann dort abhaken.</div>
   <div class="card">${list.length ? `<div class="list">${list.map((g) => `<div class="li" style="cursor:default">${dateBox(g.datum, true)}<div class="main"><div class="t">${esc(g.kamerad)}</div>
     <div class="s">${esc([g.art, g.zug, 'zählt: ' + (g.zaehlt || '–'), g.bem].filter(Boolean).join(' · '))}</div></div>
-    ${g.zaehlt !== 'ja' ? `<span class="chip" style="background:#fdecec;color:#9e1b1b">${esc(g.zaehlt || '?')}</span>` : ''}<button class="btn sm danger" data-a="gp-del" data-i="${g.row}">✕</button></div>`).join('')}</div>` : '<div class="empty">Keine Gutpunkte.</div>'}</div>`;
+    ${g.zaehlt !== 'ja' ? `<span class="chip red">${esc(g.zaehlt || '?')}</span>` : ''}<button class="btn sm danger" data-a="gp-del" data-i="${g.row}">✕</button></div>`).join('')}</div>` : '<div class="empty">Keine Gutpunkte.</div>'}</div>`;
 }
 function gpForm(datum) {
   const S = APP.S, C = APP.C;
@@ -493,7 +510,7 @@ function gpForm(datum) {
   dialog('Gast / Gutpunkt eintragen', `
     <div class="f"><label>Übung</label><select id="gUeb" data-a="gp-ueb">${ex.map((e) => `<option value="${e.datum}" ${e.datum === exSel ? 'selected' : ''}>${fmtDate(e.datum)} – ${esc(e.art)}</option>`).join('')}</select></div>
     <div class="f"><label>Kamerad (nicht in diesem Bereich)</label><input class="search" id="gQ" placeholder="Suchen…" autocomplete="off"></div>
-    <div class="list" id="gList" style="max-height:45vh;overflow:auto">${cand.map((m) => `<label class="li" data-n="${esc(lc(m.x))}"><input type="checkbox" value="${esc(m.x)}" style="width:20px;height:20px;accent-color:var(--red)"><div class="main"><div class="t">${esc(m.x)}</div><div class="s">${esc(m.zug || 'Kommando')}</div></div></label>`).join('')}</div>`,
+    <div class="list" id="gList" style="max-height:45vh;overflow:auto">${cand.map((m) => `<label class="li" data-n="${esc(lc(m.x))}"><input type="checkbox" value="${esc(m.x)}" style="width:20px;height:20px;accent-color:var(--brand-ink)"><div class="main"><div class="t">${esc(m.x)}</div><div class="s">${esc(m.zug || 'Kommando')}</div></div></label>`).join('')}</div>`,
     `<span class="grow"></span><button class="btn" data-a="dlg-close">Abbrechen</button><button class="btn pri" data-a="gp-save">Eintragen</button>`,
     (d) => { $('#gQ', d).addEventListener('input', (e) => { const q = lc(e.target.value); d.querySelectorAll('#gList .li').forEach((el) => { el.style.display = el.dataset.n.includes(q) ? '' : 'none'; }); }); });
 }
@@ -521,7 +538,7 @@ function viewAusw() {
   }
   if (APP.ausw === 'ks') {
     body = `<div class="card"><h2>Kameraden-Statistik</h2><div class="tw"><table class="t"><thead><tr><th>Name</th><th>Zug</th><th class="n">Zug Soll</th><th class="n">Zug besucht</th><th class="n">Zug Bet.</th><th class="n">Entsch.</th><th class="n">ATS</th><th class="n">MA</th><th class="n">EG</th><th class="n">CH</th><th class="n">Gesamt</th><th class="n">Stunden</th></tr></thead><tbody>
-      ${C.kam.map((k) => `<tr><td style="${k.res ? 'color:var(--x)' : ''}${k.Q !== '' ? ';color:var(--red);font-weight:700' : ''}">${esc(k.m.nach)} ${esc(k.m.vor)}</td><td>${esc(k.m.zug)}</td><td class="n">${k.F}</td><td class="n">${k.G}</td><td class="n">${isNum(k.H) ? pct(k.H) : esc(k.H)}</td><td class="n">${k.I}</td><td class="n">${k.J}</td><td class="n">${k.K}</td><td class="n">${k.L}</td><td class="n">${k.M}</td><td class="n"><b>${k.N}</b></td><td class="n">${xround(k.O, 1)}</td></tr>`).join('')}</tbody></table></div>
+      ${C.kam.map((k) => `<tr><td style="${k.res ? 'color:var(--success-ink)' : ''}${k.Q !== '' ? ';color:var(--brand-ink);font-weight:700' : ''}">${esc(k.m.nach)} ${esc(k.m.vor)}</td><td>${esc(k.m.zug)}</td><td class="n">${k.F}</td><td class="n">${k.G}</td><td class="n">${isNum(k.H) ? pct(k.H) : esc(k.H)}</td><td class="n">${k.I}</td><td class="n">${k.J}</td><td class="n">${k.K}</td><td class="n">${k.L}</td><td class="n">${k.M}</td><td class="n"><b>${k.N}</b></td><td class="n">${xround(k.O, 1)}</td></tr>`).join('')}</tbody></table></div>
       <p class="mut small">Rot = steht auf der Liste „Zu wenig Übungen“ · Grün = Reserve / 65+</p></div>`;
   }
   if (APP.ausw === 'gr') body = `<div class="card"><h2>Beteiligung je Gruppe</h2>${gruppenTable()}</div>`;
@@ -570,18 +587,20 @@ function viewEinst() {
     <div class="f"><label>Hinweistext unten im Jahresplan</label><textarea id="sHin" data-a="set">${esc(st.hinweis)}</textarea></div></div>
   <div class="card"><h2>Kommando & Beauftragte</h2><p class="mut small" style="margin-top:0">Für Jahresplan, Gruppeneinteilung und Einsatzbericht.</p>
     <div class="tw"><table class="t"><thead><tr><th>Funktion</th><th>Dienstgrad</th><th>Nachname</th><th>Vorname</th></tr></thead><tbody>
-    ${[...S.kommando.beauftragte, ...S.kommando.unterschriften].map((k) => `<tr>${['f', 'dg', 'nach', 'vor'].map((f) => `<td style="padding:3px"><input data-a="kom" data-r="${k.r}" data-f="${f}" value="${esc(k[f])}" style="width:100%;border:1px solid var(--line);border-radius:6px;padding:6px;min-width:${f === 'f' ? 180 : 70}px"></td>`).join('')}</tr>`).join('')}
+    ${[...S.kommando.beauftragte, ...S.kommando.unterschriften].map((k) => `<tr>${['f', 'dg', 'nach', 'vor'].map((f) => `<td style="padding:3px"><input data-a="kom" data-r="${k.r}" data-f="${f}" value="${esc(k[f])}" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:6px;min-width:${f === 'f' ? 180 : 70}px"></td>`).join('')}</tr>`).join('')}
     </tbody></table></div>
     <h3>Fahrzeuge (Einsatzbericht Rückseite)</h3>
-    <div class="row">${S.kommando.fahrzeuge.map((f) => `<input data-a="fzg" data-r="${f.r}" value="${esc(f.name)}" style="width:120px;border:1px solid var(--line);border-radius:8px;padding:8px">`).join('')}</div></div>
-  <div class="card"><h2>Datencheck</h2>${C.check.map((c) => `<div class="row small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span style="width:20px">${c.ok ? '✅' : '⚠️'}</span><b class="grow">${esc(c.label)}</b><span class="mut">${esc(c.msg)}</span></div>`).join('')}</div>
+    <div class="row">${S.kommando.fahrzeuge.map((f) => `<input data-a="fzg" data-r="${f.r}" value="${esc(f.name)}" style="width:120px;border:1px solid var(--border);border-radius:8px;padding:8px">`).join('')}</div></div>
+  <div class="card"><h2>Datencheck</h2>${C.check.map((c) => `<div class="row small" style="padding:6px 0;border-bottom:1px solid var(--border)"><span style="width:20px">${c.ok ? '✅' : '⚠️'}</span><b class="grow">${esc(c.label)}</b><span class="mut">${esc(c.msg)}</span></div>`).join('')}</div>
   <div class="card"><h2>Datei</h2><p class="small mut" style="margin-top:0">Geöffnet: <b>${esc(APP.fileName)}</b>${APP.handle ? ' (direktes Speichern möglich)' : ''}</p>
     <div class="row"><button class="btn" data-a="open">Andere Datei öffnen</button><button class="btn" data-a="save-download">Kopie herunterladen</button><button class="btn pri" data-a="ny-form">Neues Jahr anlegen</button><button class="btn danger" data-a="close-file">Datei schließen</button></div>
     <p class="mut small">Wichtig: Wird die Datei gleichzeitig in Excel geändert, gewinnt der zuletzt gespeicherte Stand. Vor dem Arbeiten am besten immer die aktuelle Datei öffnen.</p></div>`;
 }
-function viewMehr() {
-  const it = [['gut', 'Gutpunkte', 'Gäste bei Bereichsübungen'], ['ausw', 'Auswertung', 'Jahresauswertung, Zu wenig Übungen, Statistik'], ['druck', 'Drucken / PDF', 'Jahresplan, Verleseliste, Einsatzbericht, Auswertungen'], ['einst', 'Einstellungen', 'Stunden, Mindestbeteiligung, Kommando, Datencheck']];
-  return `<div class="card"><div class="list">${it.map(([k, l, d]) => `<div class="li" data-a="go" data-v="${k}"><div class="main"><div class="t">${l}</div><div class="s">${d}</div></div><span class="mut">›</span></div>`).join('')}</div></div>`;
+function mehrSheet() {
+  const C = APP.C;
+  const it = [['gut', 'Gutpunkte', 'Gäste bei Bereichsübungen'], ['ausw', 'Auswertung', 'Jahresauswertung, Zu wenig Übungen, Statistik'], ['druck', 'Drucken / PDF', 'Jahresplan, Verleseliste, Einsatzbericht, Auswertungen'], ['einst', 'Einstellungen', 'Stunden, Mindestbeteiligung, Kommando, Neues Jahr']];
+  dialog('Mehr', `<div class="list">${it.map(([k, l, d]) => `<div class="li" data-a="go" data-v="${k}"><span class="ic">${IC[k]}</span><div class="main"><div class="t">${l}${k === 'ausw' && C.zuWenig.length ? ` <span class="badge">${C.zuWenig.length}</span>` : ''}</div><div class="s">${d}</div></div><span class="chev">${IC.chev}</span></div>`).join('')}</div>`,
+    '<button class="btn block" data-a="dlg-close">Schließen</button>');
 }
 
 /* ---------- Neues Jahr ---------- */
@@ -597,7 +616,7 @@ function newYearForm() {
   const base = nyBaseYear(), y = base + 1;
   const name = /\d{4}/.test(APP.fileName) ? APP.fileName.replace(/\d{4}/, y) : `Jahresplan_${y}.xlsm`;
   const aus = S.members.filter((m) => /ausgetreten/i.test(m.bem)).length;
-  const rad = (v, l, d, on) => `<label class="li" style="cursor:pointer"><input type="radio" name="nyT" value="${v}" ${on ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--red)"><div class="main"><div class="t">${l}</div><div class="s" style="white-space:normal">${d}</div></div></label>`;
+  const rad = (v, l, d, on) => `<label class="li" style="cursor:pointer"><input type="radio" name="nyT" value="${v}" ${on ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--brand-ink)"><div class="main"><div class="t">${l}</div><div class="s" style="white-space:normal">${d}</div></div></label>`;
   dialog('Neues Jahr anlegen', `
     <p class="mut small" style="margin-top:0">Aus <b>${esc(APP.fileName)}</b> wird eine <b>neue Datei</b> gemacht. Die bisherige Datei bleibt unverändert (Auswertung vom Vorjahr bleibt erhalten).</p>
     <div class="f2"><div class="f"><label>Neues Jahr</label><input id="nyJahr" type="number" value="${y}"></div><div class="f"><label>Dateiname</label><input id="nyName" value="${esc(name)}"></div></div>
@@ -665,7 +684,8 @@ document.addEventListener('click', async (e) => {
   const a = el.dataset.a, i = el.dataset.i;
   switch (a) {
     case 'open': closeDlg(); openFile(); break;
-    case 'go': APP.view = el.dataset.v; render(); window.scrollTo(0, 0); break;
+    case 'go': closeDlg(); APP.view = el.dataset.v; render(); window.scrollTo(0, 0); break;
+    case 'mehr': mehrSheet(); break;
     case 'save': saveMenu(); break;
     case 'save-direct': closeDlg(); saveFile('direct'); break;
     case 'save-share': closeDlg(); saveFile('share'); break;
@@ -740,7 +760,7 @@ async function init() {
   if (s && s.S) {
     const when = new Date(s.savedAt).toLocaleString('de-AT');
     const box = $('#restore');
-    if (box) box.innerHTML = `<div class="card" style="text-align:left"><b>Weiterarbeiten?</b><div class="mut small">${esc(s.fileName)} · zuletzt ${when}${s.dirty ? ' · <b style="color:var(--red)">nicht gespeicherte Änderungen</b>' : ''}</div><button class="btn pri" data-a="restore" style="margin-top:8px">Letzten Stand öffnen</button></div>`;
+    if (box) box.innerHTML = `<div class="card" style="text-align:left"><b>Weiterarbeiten?</b><div class="mut small">${esc(s.fileName)} · zuletzt ${when}${s.dirty ? ' · <b style="color:var(--brand-ink)">nicht gespeicherte Änderungen</b>' : ''}</div><button class="btn pri" data-a="restore" style="margin-top:8px">Letzten Stand öffnen</button></div>`;
   }
   const drop = $('#drop');
   document.addEventListener('dragover', (e) => { e.preventDefault(); const d = $('#drop'); if (d) d.classList.add('over'); });
