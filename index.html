@@ -1505,7 +1505,7 @@ async function saveFile(mode) {
 async function deliver(blob, mode) {
   const file = new File([blob], APP.fileName || 'Jahresplan.xlsm', { type: XLSM });
   if (mode === 'share' && navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: APP.fileName }); await savedDone(blob); toast('Im Teilen-Menü „In Dateien sichern“ → OneDrive → „Ersetzen“.', 5000); return; }
+    try { await navigator.share({ files: [file] }); await savedDone(blob); toast('Im Teilen-Menü „In Dateien sichern“ → OneDrive → „Ersetzen“.', 5000); return; }
     catch (e) { if (e.name === 'AbortError') return; }
   }
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click();
@@ -2044,7 +2044,7 @@ async function newYearCreate() {
   }
   let shared = false;
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: name }); shared = true; } catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.share({ files: [file] }); shared = true; } catch (e) { if (e.name === 'AbortError') return; }
   }
   if (!shared) {
     const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; document.body.appendChild(a); a.click();
