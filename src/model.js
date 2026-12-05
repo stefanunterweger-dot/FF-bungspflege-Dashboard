@@ -58,6 +58,25 @@ const parseTime = (s) => {
 const todaySerial = () => dateToSerial(new Date());
 
 /* ---------- Datei → Modell ---------- */
+function parseAufbau(s) {
+  const h = s.indexOf('#');
+  if (!s.startsWith('A:') || h < 0) return null;
+  return { rows: s.slice(2, h).split(';').slice(0, A_LAST - A_FIRST + 1), cols: s.slice(h + 1).split(';').slice(0, A_COUNT).map((x) => Math.trunc(Number(x) || 0)) };
+}
+/* Kreuzerl, die nirgends zählen: in Spalten ohne Termin oder in Zeilen ohne Namen */
+async function scanOrphans(wb, calc) {
+  let n = 0;
+  for (const def of SHEETS) {
+    const L = calc.sheets[def.key], doc = await wb.sheet(def.name);
+    for (let j = 0; j < A_COUNT; j++) {
+      for (let i = 0; i <= A_LAST - A_FIRST; i++) {
+        if (j < L.cols.length && i < L.rows.length) continue;
+        if (str(doc.get(numToCol(A_COL + j) + (A_FIRST + i))).trim()) n++;
+      }
+    }
+  }
+  return n;
+}
 async function readModel(wb) {
   const st = {
     members: [], uebungen: [], gutpunkte: [], kreuzerl: {}, warnings: [],
@@ -92,6 +111,7 @@ async function readModel(wb) {
 
   // Mitglieder
   const ms = await wb.sheet('Mitglieder');
+  const rowKey = {}, curKeys = new Set();   // Excel-Zeile → "Nachname|Vorname" (nur Zeilen mit Nachnamen)
   for (let r = M_FIRST; r <= M_LAST; r++) {
     const m = {
       nach: str(ms.get('B' + r)), vor: str(ms.get('C' + r)), zug: str(ms.get('D' + r)), gruppe: ms.get('E' + r),
@@ -100,6 +120,7 @@ async function readModel(wb) {
     };
     if (typeof m.gruppe === 'string' && /^\d+$/.test(m.gruppe.trim())) m.gruppe = +m.gruppe.trim();
     if ([m.nach, m.vor, m.zug, str(m.gruppe), m.funktion, m.bem].some((x) => x !== '')) st.members.push(m);
+    if (m.nach.trim() !== '') { const k = m.nach + '|' + m.vor; rowKey[r] = k; curKeys.add(k); }
   }
   // Übungen
   const us = await wb.sheet('Übungen');
@@ -125,21 +146,50 @@ async function readModel(wb) {
       spRows.push({ blatt: a, nach: str(sp.get('B' + r)), vor: str(sp.get('C' + r)), d: Math.trunc(Number(sp.get('D' + r)) || 0), w: lc(str(sp.get('E' + r)).trim()) });
     }
     for (let r = 2; r <= 7; r++) { const b = str(sp.get('G' + r)); if (b) spAufbau[b] = str(sp.get('H' + r)); }
+    // Umbenennung ohne Makros erkennen (wie KreuzerlWiederherstellen): Name stand beim letzten Abgleich in Zeile R,
+    // ist jetzt verschwunden, und in Zeile R steht ein neuer, vorher unbekannter Name.
+    const prev = new Map();
+    for (let r = 2; r <= M_LAST - M_FIRST + 2; r++) { const k = str(sp.get('J' + r)); if (k) prev.set(k, Math.trunc(Number(sp.get('K' + r)) || 0)); }
+    for (const [oldK, row] of prev) {
+      if (curKeys.has(oldK)) continue;
+      const newK = rowKey[row];
+      if (!newK || prev.has(newK)) continue;
+      const [on, ov] = oldK.split('|'), [nn, nv] = newK.split('|');
+      for (const e of spRows) if (e.nach === on && e.vor === ov) { e.nach = nn; e.vor = nv; }
+      for (const g of st.gutpunkte) if (g.kamerad === on + ' ' + ov) g.kamerad = nn + ' ' + nv;
+      st.warnings.push(`Umbenennung erkannt: „${on} ${ov}“ → „${nn} ${nv}“ – Kreuzerl und Gutpunkte wurden übernommen.`);
+    }
   }
+  st.layoutChanged = [];
   for (const def of SHEETS) {
     const L = calc.sheets[def.key];
     const doc = await wb.sheet(def.name);
     const shown = new Set(L.rows.map((m) => m.nach + '|' + m.vor));
+    const cell = (i, j) => str(doc.get(numToCol(A_COL + j) + (A_FIRST + i)));
     const stored = spAufbau[def.name];
     const useSpeicher = spRows.length > 0 && stored && stored !== L.aufbau;
     if (useSpeicher) {
-      st.warnings.push(`„${def.name}“: Mitglieder oder Übungen wurden ohne Makros geändert – Kreuzerl wurden nach Name und Datum aus dem Kreuzerl-Speicher übernommen. Bitte kontrollieren.`);
+      // Aufbau wurde ohne Makros geändert: Kreuzerl nach Name + Datum aus dem Speicher …
       for (const e of spRows) if (e.blatt === def.name && e.d > 0 && e.w) st.kreuzerl[`${def.name}|${e.nach}|${e.vor}|${e.d}`] = e.w;
+      // … aber Zellen, deren Bedeutung sich nicht geändert hat (gleicher Name in der Zeile, gleiches oder neues Datum
+      // in der Spalte), gelten wie im Raster – so bleiben z. B. am iPhone in Excel gesetzte Kreuzerl erhalten.
+      const old = parseAufbau(stored);
+      if (old) L.rows.forEach((m, i) => {
+        if (old.rows[i] !== `${m.nach},${m.vor}`) return;
+        L.cols.forEach((col, j) => {
+          const oc = old.cols[j] || 0, nc = Math.trunc(col.date);
+          if (oc !== nc && oc !== 0) return;
+          const raw = cell(i, j), k = `${def.name}|${m.nach}|${m.vor}|${col.date}`;
+          if (raw.trim()) st.kreuzerl[k] = lc(raw); else if (oc === nc) delete st.kreuzerl[k];
+        });
+      });
+      st.layoutChanged.push(def.name);
+      st.warnings.push(`„${def.name}“: Mitglieder oder Übungen wurden ohne Makros geändert (z. B. in Excel am iPhone). Die Kreuzerl wurden nach Name und Datum zugeordnet – bitte diesen Reiter kontrollieren.`);
     } else {
       L.rows.forEach((m, i) => {
         L.cols.forEach((col, j) => {
-          const v = lc(str(doc.get(numToCol(A_COL + j) + (A_FIRST + i))).trim());
-          if (v) st.kreuzerl[`${def.name}|${m.nach}|${m.vor}|${col.date}`] = v;
+          const raw = cell(i, j);   // nicht trimmen: " x" zählt in Excel nicht – der Datencheck meldet es
+          if (raw.trim()) st.kreuzerl[`${def.name}|${m.nach}|${m.vor}|${col.date}`] = lc(raw);
         });
       });
       for (const e of spRows) {
@@ -147,6 +197,7 @@ async function readModel(wb) {
       }
     }
   }
+  st.orphanMarks = await scanOrphans(wb, calc);
   return st;
 }
 
@@ -355,6 +406,15 @@ function compute(st, today = todaySerial()) {
   check.push({ label: 'Gutpunkte, die nicht zugeordnet werden können', n: gpq, ok: gpq === 0, msg: gpq ? 'Datum passt zu keiner Atemschutz-/Maschinisten-/Einsatzgruppenübung oder Name unbekannt' : 'alle zugeordnet' });
   const over = SHEETS.filter((d) => sheets[d.key].overflow > 0);
   check.push({ label: 'Mehr als 40 Termine in einem Reiter', n: over.length, ok: over.length === 0, msg: over.length ? 'zu viele Termine in: ' + over.map((d) => d.name).join(', ') : 'passt' });
+  const bad = [];
+  for (const def of SHEETS) {
+    const L = sheets[def.key];
+    L.cols.forEach((c) => c.marks.forEach((v, i) => { if (v && !['x', 'e', 'g'].includes(v)) bad.push({ blatt: def.name, name: L.rows[i].nach + ' ' + L.rows[i].vor, datum: c.date, wert: v }); }));
+  }
+  check.push({ label: 'Ungültige Einträge in den Anwesenheitsreitern', n: bad.length, ok: bad.length === 0, list: bad,
+    msg: bad.length ? bad.slice(0, 4).map((b) => `${b.blatt} · ${b.name} · ${fmtShort(b.datum)}: „${b.wert.replace(/ /g, '␣')}“`).join(' · ') + (bad.length > 4 ? ` · … (${bad.length})` : '') + ' – zählen nicht; erlaubt sind nur x, e, g (ohne Leerzeichen)' : 'nur x / e / g' });
+  const orph = st.orphanMarks || 0;
+  check.push({ label: 'Kreuzerl ohne Übungstermin oder ohne Namen', n: orph, ok: orph === 0, msg: orph ? `${orph} Einträge zählen nicht – bitte in Excel prüfen bzw. löschen (neue Übungen am PC in der App anlegen)` : 'keine' });
   const lim = st.members.length > 150 || st.uebungen.length > 300 || st.gutpunkte.length > 200;
   check.push({ label: 'Platz in der Datei', n: lim ? 1 : 0, ok: !lim, msg: lim ? 'max. 150 Mitglieder, 300 Übungen, 200 Gutpunkte' : `${st.members.length}/150 Mitglieder · ${st.uebungen.length}/300 Übungen · ${st.gutpunkte.length}/200 Gutpunkte` });
 
@@ -414,9 +474,13 @@ async function writeModel(wb, st, opts = {}) {
     }
     for (let j = 0; j < A_COUNT; j++) {
       const col = L.cols[j], cl = numToCol(A_COL + j);
+      const hadDate = isNum(doc.get(cl + '4'));   // bisheriger (zwischengespeicherter) Termin dieser Spalte
       doc.setCached(cl + '4', col ? col.date : '');
-      if (!col) { // Spalten ohne Termin bleiben unverändert (wie im Makro) – außer beim neuen Jahr
-        if (opts.clearGrid) for (let i = 0; i <= A_LAST - A_FIRST; i++) { const ref = cl + (A_FIRST + i); if (str(doc.get(ref)) !== '') doc.set(ref, ''); }
+      if (!col) {
+        // Spalten ohne Termin bleiben unverändert (wie im Makro, z. B. vorab Eingetragenes) – außer die Spalte hat
+        // gerade ihren Termin verloren (Übung gelöscht/verschoben: die Kreuzerl sind schon in der richtigen Spalte)
+        // oder es wird ein neues Jahr angelegt.
+        if (opts.clearGrid || hadDate) for (let i = 0; i <= A_LAST - A_FIRST; i++) { const ref = cl + (A_FIRST + i); if (str(doc.get(ref)) !== '') doc.set(ref, ''); }
         continue;
       }
       for (let i = 0; i <= A_LAST - A_FIRST; i++) {

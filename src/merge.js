@@ -132,14 +132,14 @@ function mergeModels(base, mine, theirs) {
 }
 
 /* aktuelle Datei mit dem Stand in der App zusammenführen → neue Bytes */
-async function mergeWithFile(freshBytes) {
+async function mergeWithFile(freshBytes, mine = APP.S) {
   const twb = await Workbook.open(freshBytes);
   const theirs = await readModel(twb);
-  const { S, rep } = mergeModels(APP.base, APP.S, theirs);
+  const { S, rep } = mergeModels(APP.base, mine, theirs);
   const wb = await Workbook.open(freshBytes);
   await writeModel(wb, S);
   const blob = await wb.build();
-  return { S, rep, blob, changedElsewhere: !sameData(APP.base, theirs) };
+  return { S, rep, blob, changedElsewhere: !sameData(APP.base, theirs), warnings: theirs.warnings || [], layoutChanged: theirs.layoutChanged || [] };
 }
 function sameData(a, b) {
   const strip = (S) => JSON.stringify({ m: S.members.map((m) => MFIELDS.map((f) => m[f])), u: S.uebungen.map((u) => UFIELDS.map((f) => u[f])), g: S.gutpunkte, k: Object.entries(S.kreuzerl).sort(), s: S.settings, ko: S.kommando });

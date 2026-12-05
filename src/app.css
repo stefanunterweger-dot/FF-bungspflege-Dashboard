@@ -290,3 +290,10 @@ body.nofile header.top { display: none; }
 .printbtn .btn { min-width: 240px; }
 @media (max-width: 600px) { .printbtn { flex-direction: column; align-items: stretch; } .printbtn .btn { width: 100%; } }
 #printRoot { display: none; }
+
+/* ---------- Ansehen-Modus (iPhone) ---------- */
+body.ro .marks button:not(.on) { opacity: 0.35; }
+body.ro table.grid td.m { cursor: default; }
+fieldset.form { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset.form:disabled input, fieldset.form:disabled select, fieldset.form:disabled textarea { opacity: 0.75; }
+a.btn { text-decoration: none; }

@@ -5,7 +5,7 @@
   body.printing #printRoot{display:block!important}
   html,body{background:#fff!important}
 }
-#printRoot{font-family:Arial,Helvetica,sans-serif;color:#1d2330;font-size:9pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+#printRoot{font-family:Arial,Helvetica,sans-serif;color:#1d2330;font-size:9pt;line-height:normal;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 #printRoot .pg{break-after:page;page-break-after:always;display:flex;flex-direction:column;min-height:276mm}
 #printRoot .pg.land{page:land;min-height:190mm}
 #printRoot .pg:last-child{break-after:auto;page-break-after:auto}

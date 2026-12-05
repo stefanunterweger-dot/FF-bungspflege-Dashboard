@@ -14,21 +14,34 @@ Eine Web-App (eine einzige HTML-Datei, läuft auch offline) zum Pflegen der Exce
   Auswertungen, Verleseliste, Jahresplan (+ Gruppeneinteilung), Einsatzbericht (Vorder- und Rückseite), Anwesenheitslisten
 - **Einstellungen**: Stunden je Übung, Mindestbeteiligung, Jahr, Hinweistext, Kommando & Beauftragte, Fahrzeuge, Datencheck
 
-## So wird gearbeitet
+## So wird gearbeitet („Weg A“ – alles bleibt im OneDrive)
 
-1. `Uebungsbuch.html` öffnen (am PC in Edge/Chrome, am Handy über die gehostete Adresse).
-2. **Excel-Datei öffnen** → die `.xlsm` aus OneDrive / Google Drive wählen.
-3. Eintragen.
-4. **Speichern**:
-   - PC (Edge/Chrome): „In … speichern“ überschreibt die Datei direkt im OneDrive-Ordner.
-   - Handy: **„Abgleichen und speichern“** → aktuelle Datei aus OneDrive wählen → die App trägt nur die eigenen
-     Änderungen über den aktuellen Stand ein → Teilen → „In Dateien sichern“ → OneDrive → „Ersetzen“.
-     So gehen Eingaben vom PC oder einem anderen Handy nicht verloren.
-   - PC: wurde die Datei inzwischen geändert, wird beim Speichern automatisch zusammengeführt.
-   - Wurde dasselbe Kreuzerl/Feld an beiden Stellen geändert, gilt der Wert aus der App (die App zeigt diese Fälle an).
+Die Datei liegt **nur einmal** im OneDrive. Es gibt keine Kopien und kein Teilen-Menü.
 
-Ungespeicherte Änderungen bleiben im Browser erhalten („Letzten Stand öffnen“).
-Es wird nichts hochgeladen – die Daten bleiben auf dem Gerät.
+**Am iPhone – eintragen in der Excel-App, ansehen in der App**
+- Kreuzerl (x / e / g aus der Auswahlliste) und Gutpunkte trägst du in der **Excel-App** direkt in
+  `Jahresplan_2027.xlsm` im OneDrive ein. Excel speichert automatisch.
+- Die Web-App läuft am iPhone im Modus **„Ansehen & Drucken“**: Übersicht, Anwesenheit, Auswertungen und PDFs.
+  Sie speichert dort nichts. Der Knopf **„In Excel eintragen“** öffnet die Excel-App. Unter
+  Einstellungen → Dieses Gerät lässt sich ein Link direkt auf die Datei hinterlegen (am PC in Excel:
+  Datei › Informationen › Pfad kopieren).
+- Nach dem Eintragen in der App **„Neu öffnen“** tippen, dann zeigt sie den neuen Stand.
+- Mitglieder und Übungen bitte nur am PC ändern, weil am iPhone der Kreuzerl-Schutz (Makro) nicht läuft.
+- Grund: Apple lässt Web-Apps am iPhone nicht direkt in Dateien speichern, und der Umweg über
+  „In Dateien sichern“ → OneDrive hängt wegen eines bekannten Fehlers der OneDrive-Erweiterung („Warten …“, Datum 01.01.01).
+
+**Am PC – Edge oder Chrome**
+1. **Excel-Datei öffnen** und die `.xlsm` im synchronisierten OneDrive-Ordner wählen.
+2. Eintragen.
+3. **Speichern** schreibt direkt in die Datei. Wurde sie inzwischen geändert (z. B. am iPhone in Excel), führt die App
+   beide Stände zusammen und fragt vorher nach. Wenn dasselbe Kreuzerl an beiden Stellen geändert wurde, gilt der Wert
+   aus der App. Ist die Datei gerade in Excel geöffnet, meldet die App das, und die Eintragungen bleiben erhalten.
+
+**Prüfungen**: Die App warnt, wenn in der Datei die Makros fehlen, und zeigt den Stand (Datum, Uhrzeit) der geöffneten
+Datei an. Der Datencheck meldet ungültige Einträge (alles außer x / e / g) und Kreuzerl in Spalten ohne Übungstermin.
+
+Der Gerätemodus lässt sich unter Einstellungen → Dieses Gerät umschalten.
+Es wird nichts hochgeladen, die Daten bleiben auf dem Gerät bzw. im eigenen OneDrive.
 
 ## Wie die Datei geschrieben wird
 
@@ -49,7 +62,7 @@ vollständige Neuberechnung der Datei (LibreOffice) geprüft: 0 Abweichungen.
 ## Grenzen (wie in der Excel-Datei)
 
 max. 150 Mitglieder · 300 Übungen · 200 Gutpunkte · 40 Termine je Anwesenheitsreiter.
-Nicht gleichzeitig in Excel und in der App ändern – es gewinnt der zuletzt gespeicherte Stand.
+Am besten trägt immer nur ein Gerät zur selben Zeit ein.
 
 ## Entwicklung
 

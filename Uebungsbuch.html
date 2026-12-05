@@ -305,6 +305,13 @@ body.nofile header.top { display: none; }
 @media (max-width: 600px) { .printbtn { flex-direction: column; align-items: stretch; } .printbtn .btn { width: 100%; } }
 #printRoot { display: none; }
 
+/* ---------- Ansehen-Modus (iPhone) ---------- */
+body.ro .marks button:not(.on) { opacity: 0.35; }
+body.ro table.grid td.m { cursor: default; }
+fieldset.form { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset.form:disabled input, fieldset.form:disabled select, fieldset.form:disabled textarea { opacity: 0.75; }
+a.btn { text-decoration: none; }
+
 @page{size:A4 portrait;margin:9mm 9mm 10mm}
 @page land{size:A4 landscape;margin:8mm}
 @media print{
@@ -312,7 +319,7 @@ body.nofile header.top { display: none; }
   body.printing #printRoot{display:block!important}
   html,body{background:#fff!important}
 }
-#printRoot{font-family:Arial,Helvetica,sans-serif;color:#1d2330;font-size:9pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+#printRoot{font-family:Arial,Helvetica,sans-serif;color:#1d2330;font-size:9pt;line-height:normal;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 #printRoot .pg{break-after:page;page-break-after:always;display:flex;flex-direction:column;min-height:276mm}
 #printRoot .pg.land{page:land;min-height:190mm}
 #printRoot .pg:last-child{break-after:auto;page-break-after:auto}
@@ -768,6 +775,25 @@ const parseTime = (s) => {
 const todaySerial = () => dateToSerial(new Date());
 
 /* ---------- Datei → Modell ---------- */
+function parseAufbau(s) {
+  const h = s.indexOf('#');
+  if (!s.startsWith('A:') || h < 0) return null;
+  return { rows: s.slice(2, h).split(';').slice(0, A_LAST - A_FIRST + 1), cols: s.slice(h + 1).split(';').slice(0, A_COUNT).map((x) => Math.trunc(Number(x) || 0)) };
+}
+/* Kreuzerl, die nirgends zählen: in Spalten ohne Termin oder in Zeilen ohne Namen */
+async function scanOrphans(wb, calc) {
+  let n = 0;
+  for (const def of SHEETS) {
+    const L = calc.sheets[def.key], doc = await wb.sheet(def.name);
+    for (let j = 0; j < A_COUNT; j++) {
+      for (let i = 0; i <= A_LAST - A_FIRST; i++) {
+        if (j < L.cols.length && i < L.rows.length) continue;
+        if (str(doc.get(numToCol(A_COL + j) + (A_FIRST + i))).trim()) n++;
+      }
+    }
+  }
+  return n;
+}
 async function readModel(wb) {
   const st = {
     members: [], uebungen: [], gutpunkte: [], kreuzerl: {}, warnings: [],
@@ -802,6 +828,7 @@ async function readModel(wb) {
 
   // Mitglieder
   const ms = await wb.sheet('Mitglieder');
+  const rowKey = {}, curKeys = new Set();   // Excel-Zeile → "Nachname|Vorname" (nur Zeilen mit Nachnamen)
   for (let r = M_FIRST; r <= M_LAST; r++) {
     const m = {
       nach: str(ms.get('B' + r)), vor: str(ms.get('C' + r)), zug: str(ms.get('D' + r)), gruppe: ms.get('E' + r),
@@ -810,6 +837,7 @@ async function readModel(wb) {
     };
     if (typeof m.gruppe === 'string' && /^\d+$/.test(m.gruppe.trim())) m.gruppe = +m.gruppe.trim();
     if ([m.nach, m.vor, m.zug, str(m.gruppe), m.funktion, m.bem].some((x) => x !== '')) st.members.push(m);
+    if (m.nach.trim() !== '') { const k = m.nach + '|' + m.vor; rowKey[r] = k; curKeys.add(k); }
   }
   // Übungen
   const us = await wb.sheet('Übungen');
@@ -835,21 +863,50 @@ async function readModel(wb) {
       spRows.push({ blatt: a, nach: str(sp.get('B' + r)), vor: str(sp.get('C' + r)), d: Math.trunc(Number(sp.get('D' + r)) || 0), w: lc(str(sp.get('E' + r)).trim()) });
     }
     for (let r = 2; r <= 7; r++) { const b = str(sp.get('G' + r)); if (b) spAufbau[b] = str(sp.get('H' + r)); }
+    // Umbenennung ohne Makros erkennen (wie KreuzerlWiederherstellen): Name stand beim letzten Abgleich in Zeile R,
+    // ist jetzt verschwunden, und in Zeile R steht ein neuer, vorher unbekannter Name.
+    const prev = new Map();
+    for (let r = 2; r <= M_LAST - M_FIRST + 2; r++) { const k = str(sp.get('J' + r)); if (k) prev.set(k, Math.trunc(Number(sp.get('K' + r)) || 0)); }
+    for (const [oldK, row] of prev) {
+      if (curKeys.has(oldK)) continue;
+      const newK = rowKey[row];
+      if (!newK || prev.has(newK)) continue;
+      const [on, ov] = oldK.split('|'), [nn, nv] = newK.split('|');
+      for (const e of spRows) if (e.nach === on && e.vor === ov) { e.nach = nn; e.vor = nv; }
+      for (const g of st.gutpunkte) if (g.kamerad === on + ' ' + ov) g.kamerad = nn + ' ' + nv;
+      st.warnings.push(`Umbenennung erkannt: „${on} ${ov}“ → „${nn} ${nv}“ – Kreuzerl und Gutpunkte wurden übernommen.`);
+    }
   }
+  st.layoutChanged = [];
   for (const def of SHEETS) {
     const L = calc.sheets[def.key];
     const doc = await wb.sheet(def.name);
     const shown = new Set(L.rows.map((m) => m.nach + '|' + m.vor));
+    const cell = (i, j) => str(doc.get(numToCol(A_COL + j) + (A_FIRST + i)));
     const stored = spAufbau[def.name];
     const useSpeicher = spRows.length > 0 && stored && stored !== L.aufbau;
     if (useSpeicher) {
-      st.warnings.push(`„${def.name}“: Mitglieder oder Übungen wurden ohne Makros geändert – Kreuzerl wurden nach Name und Datum aus dem Kreuzerl-Speicher übernommen. Bitte kontrollieren.`);
+      // Aufbau wurde ohne Makros geändert: Kreuzerl nach Name + Datum aus dem Speicher …
       for (const e of spRows) if (e.blatt === def.name && e.d > 0 && e.w) st.kreuzerl[`${def.name}|${e.nach}|${e.vor}|${e.d}`] = e.w;
+      // … aber Zellen, deren Bedeutung sich nicht geändert hat (gleicher Name in der Zeile, gleiches oder neues Datum
+      // in der Spalte), gelten wie im Raster – so bleiben z. B. am iPhone in Excel gesetzte Kreuzerl erhalten.
+      const old = parseAufbau(stored);
+      if (old) L.rows.forEach((m, i) => {
+        if (old.rows[i] !== `${m.nach},${m.vor}`) return;
+        L.cols.forEach((col, j) => {
+          const oc = old.cols[j] || 0, nc = Math.trunc(col.date);
+          if (oc !== nc && oc !== 0) return;
+          const raw = cell(i, j), k = `${def.name}|${m.nach}|${m.vor}|${col.date}`;
+          if (raw.trim()) st.kreuzerl[k] = lc(raw); else if (oc === nc) delete st.kreuzerl[k];
+        });
+      });
+      st.layoutChanged.push(def.name);
+      st.warnings.push(`„${def.name}“: Mitglieder oder Übungen wurden ohne Makros geändert (z. B. in Excel am iPhone). Die Kreuzerl wurden nach Name und Datum zugeordnet – bitte diesen Reiter kontrollieren.`);
     } else {
       L.rows.forEach((m, i) => {
         L.cols.forEach((col, j) => {
-          const v = lc(str(doc.get(numToCol(A_COL + j) + (A_FIRST + i))).trim());
-          if (v) st.kreuzerl[`${def.name}|${m.nach}|${m.vor}|${col.date}`] = v;
+          const raw = cell(i, j);   // nicht trimmen: " x" zählt in Excel nicht – der Datencheck meldet es
+          if (raw.trim()) st.kreuzerl[`${def.name}|${m.nach}|${m.vor}|${col.date}`] = lc(raw);
         });
       });
       for (const e of spRows) {
@@ -857,6 +914,7 @@ async function readModel(wb) {
       }
     }
   }
+  st.orphanMarks = await scanOrphans(wb, calc);
   return st;
 }
 
@@ -1065,6 +1123,15 @@ function compute(st, today = todaySerial()) {
   check.push({ label: 'Gutpunkte, die nicht zugeordnet werden können', n: gpq, ok: gpq === 0, msg: gpq ? 'Datum passt zu keiner Atemschutz-/Maschinisten-/Einsatzgruppenübung oder Name unbekannt' : 'alle zugeordnet' });
   const over = SHEETS.filter((d) => sheets[d.key].overflow > 0);
   check.push({ label: 'Mehr als 40 Termine in einem Reiter', n: over.length, ok: over.length === 0, msg: over.length ? 'zu viele Termine in: ' + over.map((d) => d.name).join(', ') : 'passt' });
+  const bad = [];
+  for (const def of SHEETS) {
+    const L = sheets[def.key];
+    L.cols.forEach((c) => c.marks.forEach((v, i) => { if (v && !['x', 'e', 'g'].includes(v)) bad.push({ blatt: def.name, name: L.rows[i].nach + ' ' + L.rows[i].vor, datum: c.date, wert: v }); }));
+  }
+  check.push({ label: 'Ungültige Einträge in den Anwesenheitsreitern', n: bad.length, ok: bad.length === 0, list: bad,
+    msg: bad.length ? bad.slice(0, 4).map((b) => `${b.blatt} · ${b.name} · ${fmtShort(b.datum)}: „${b.wert.replace(/ /g, '␣')}“`).join(' · ') + (bad.length > 4 ? ` · … (${bad.length})` : '') + ' – zählen nicht; erlaubt sind nur x, e, g (ohne Leerzeichen)' : 'nur x / e / g' });
+  const orph = st.orphanMarks || 0;
+  check.push({ label: 'Kreuzerl ohne Übungstermin oder ohne Namen', n: orph, ok: orph === 0, msg: orph ? `${orph} Einträge zählen nicht – bitte in Excel prüfen bzw. löschen (neue Übungen am PC in der App anlegen)` : 'keine' });
   const lim = st.members.length > 150 || st.uebungen.length > 300 || st.gutpunkte.length > 200;
   check.push({ label: 'Platz in der Datei', n: lim ? 1 : 0, ok: !lim, msg: lim ? 'max. 150 Mitglieder, 300 Übungen, 200 Gutpunkte' : `${st.members.length}/150 Mitglieder · ${st.uebungen.length}/300 Übungen · ${st.gutpunkte.length}/200 Gutpunkte` });
 
@@ -1124,9 +1191,13 @@ async function writeModel(wb, st, opts = {}) {
     }
     for (let j = 0; j < A_COUNT; j++) {
       const col = L.cols[j], cl = numToCol(A_COL + j);
+      const hadDate = isNum(doc.get(cl + '4'));   // bisheriger (zwischengespeicherter) Termin dieser Spalte
       doc.setCached(cl + '4', col ? col.date : '');
-      if (!col) { // Spalten ohne Termin bleiben unverändert (wie im Makro) – außer beim neuen Jahr
-        if (opts.clearGrid) for (let i = 0; i <= A_LAST - A_FIRST; i++) { const ref = cl + (A_FIRST + i); if (str(doc.get(ref)) !== '') doc.set(ref, ''); }
+      if (!col) {
+        // Spalten ohne Termin bleiben unverändert (wie im Makro, z. B. vorab Eingetragenes) – außer die Spalte hat
+        // gerade ihren Termin verloren (Übung gelöscht/verschoben: die Kreuzerl sind schon in der richtigen Spalte)
+        // oder es wird ein neues Jahr angelegt.
+        if (opts.clearGrid || hadDate) for (let i = 0; i <= A_LAST - A_FIRST; i++) { const ref = cl + (A_FIRST + i); if (str(doc.get(ref)) !== '') doc.set(ref, ''); }
         continue;
       }
       for (let i = 0; i <= A_LAST - A_FIRST; i++) {
@@ -1350,14 +1421,14 @@ function mergeModels(base, mine, theirs) {
 }
 
 /* aktuelle Datei mit dem Stand in der App zusammenführen → neue Bytes */
-async function mergeWithFile(freshBytes) {
+async function mergeWithFile(freshBytes, mine = APP.S) {
   const twb = await Workbook.open(freshBytes);
   const theirs = await readModel(twb);
-  const { S, rep } = mergeModels(APP.base, APP.S, theirs);
+  const { S, rep } = mergeModels(APP.base, mine, theirs);
   const wb = await Workbook.open(freshBytes);
   await writeModel(wb, S);
   const blob = await wb.build();
-  return { S, rep, blob, changedElsewhere: !sameData(APP.base, theirs) };
+  return { S, rep, blob, changedElsewhere: !sameData(APP.base, theirs), warnings: theirs.warnings || [], layoutChanged: theirs.layoutChanged || [] };
 }
 function sameData(a, b) {
   const strip = (S) => JSON.stringify({ m: S.members.map((m) => MFIELDS.map((f) => m[f])), u: S.uebungen.map((u) => UFIELDS.map((f) => u[f])), g: S.gutpunkte, k: Object.entries(S.kreuzerl).sort(), s: S.settings, ko: S.kommando });
@@ -1376,6 +1447,72 @@ const APP = {
   S: null, C: null, bytes: null, fileName: '', handle: null, lastModified: 0, dirty: false,
   view: 'start', sel: null, attMode: 'liste', attSheet: 'Z1', ausw: 'ja', memberQ: '', logos: {},
 };
+
+/* ---------- Gerät: Bearbeiten (PC) oder nur Ansehen (iPhone) ---------- */
+const LSX = {
+  get(k) { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
+  set(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch { /* egal */ } },
+};
+// Direkt in eine Datei schreiben können nur Edge/Chrome am PC. iPhone/iPad (Safari) können das nicht.
+const CAN_WRITE = typeof window.showOpenFilePicker === 'function';
+function deviceMode() { const m = LSX.get('ub.mode'); return m === 'edit' || m === 'view' ? m : (CAN_WRITE ? 'edit' : 'view'); }
+function applyMode() { APP.readOnly = deviceMode() === 'view'; document.body.classList.toggle('ro', APP.readOnly); }
+function excelHref() { const l = LSX.get('ub.excelLink').trim(); return /^https?:\/\//i.test(l) ? 'ms-excel:ofe|u|' + l : 'ms-excel://'; }
+function excelBtn(label = 'In Excel eintragen', cls = 'btn pri') { return `<a class="${cls}" href="${esc(excelHref())}">${IC.file} ${esc(label)}</a>`; }
+function roGuard() { if (!APP.readOnly) return false; roInfo(); return true; }
+function roInfo() {
+  dialog('Eintragen in der Excel-App', `
+    <p style="margin-top:0">Auf diesem Gerät ist die App im Modus <b>„Ansehen &amp; Drucken“</b>. Am iPhone kann eine Web-App nicht direkt ins OneDrive speichern – deshalb wird hier in der <b>Excel-App</b> eingetragen. Die speichert automatisch direkt in die Datei im OneDrive.</p>
+    <ol class="small" style="padding-left:18px;line-height:1.5"><li>„In Excel öffnen“ tippen (oder die Excel-App öffnen und <b>Jahresplan</b> unter „Angeheftet“/„Zuletzt verwendet“ wählen).</li>
+    <li>Unten den Reiter wählen (z. B. <b>1. Zug</b>, <b>Atemschutzträger</b>), in der Spalte der Übung <b>x</b>, <b>e</b> oder <b>g</b> aus der Auswahlliste wählen.</li>
+    <li>Gäste im Reiter <b>Gutpunkte</b> eintragen (Datum + Kamerad).</li>
+    <li>Mitglieder und Übungen bitte nur am PC ändern.</li></ol>
+    <p class="mut small">Danach hier oben „Neu öffnen“ – dann zeigt die App den neuen Stand mit allen Auswertungen.</p>`,
+    `${excelBtn('In Excel öffnen')}<span class="grow"></span><button class="btn" data-a="dlg-close">OK</button>`);
+}
+const fmtStamp = (ms) => { if (!ms) return '–'; const d = new Date(ms); return d.toLocaleDateString('de-AT', { day: '2-digit', month: '2-digit', year: 'numeric' }) + ', ' + d.toLocaleTimeString('de-AT', { hour: '2-digit', minute: '2-digit' }); };
+const hasMacros = async (bytesOrZip) => { try { const z = bytesOrZip.file ? bytesOrZip : await JSZip.loadAsync(bytesOrZip); return !!z.file('xl/vbaProject.bin'); } catch { return false; } };
+
+/* Was früher in der App geändert, aber nie in die Datei geschrieben wurde (z. B. alter Stand am iPhone).
+   Wird unter IDB 'pending' aufgehoben, bis „Liste verwerfen“ gedrückt wird, und gegen die geöffnete Datei abgeglichen:
+   was dort schon steht, wird nicht mehr angezeigt. */
+function pendingChanges(P = APP.pend, cur = APP.S) {
+  if (!P || !P.base || !P.S) return null;
+  const B = P.base, S = P.S, lines = [], todo = [];
+  const mk = (m) => m.nach + '|' + m.vor;
+  const inB = new Set(B.members.map(mk)), inS = new Set(S.members.map(mk));
+  const dB = new Set(B.uebungen.filter((u) => isNum(u.datum)).map((u) => u.datum)), dS = new Set(S.uebungen.filter((u) => isNum(u.datum)).map((u) => u.datum));
+  const keys = new Set([...Object.keys(B.kreuzerl), ...Object.keys(S.kreuzerl)]);
+  for (const k of keys) {
+    const b = B.kreuzerl[k] || '', m = S.kreuzerl[k] || '';
+    if (b === m) continue;
+    const [blatt, n, v, d] = k.split('|');
+    if (!inB.has(n + '|' + v) || !inS.has(n + '|' + v) || !dB.has(+d) || !dS.has(+d)) continue; // Folge von Umbenennung/Verschiebung – unten als Strukturänderung
+    if (cur && (cur.kreuzerl[k] || '') === m) continue;   // steht schon so in der Datei
+    lines.push({ d: +d, t: `${fmtShort(+d)} · ${blatt} · ${n} ${v}: ${m ? m.toUpperCase() : 'leer'}${b ? ` (vorher ${b.toUpperCase()})` : ''}` });
+  }
+  const gk = (g) => `${g.datum}|${lc(g.kamerad)}`;
+  const bg = new Set(B.gutpunkte.map(gk)), sg = new Set(S.gutpunkte.map(gk)), cg = new Set(cur ? cur.gutpunkte.map(gk) : []);
+  const known = (name) => B.members.some((m) => eq(m.nach + ' ' + m.vor, name)) && S.members.some((m) => eq(m.nach + ' ' + m.vor, name));
+  for (const g of S.gutpunkte) if (!bg.has(gk(g)) && known(g.kamerad) && !cg.has(gk(g))) lines.push({ d: N(g.datum), t: `${fmtShort(g.datum)} · Gutpunkt · ${g.kamerad}: neu` });
+  for (const g of B.gutpunkte) if (!sg.has(gk(g)) && known(g.kamerad) && (!cur || cg.has(gk(g)))) lines.push({ d: N(g.datum), t: `${fmtShort(g.datum)} · Gutpunkt · ${g.kamerad}: entfernt` });
+  lines.sort((a, b) => a.d - b.d);
+  // Strukturänderungen (nur am PC zu erledigen)
+  const bm = new Map(B.members.filter((m) => m._id).map((m) => [m._id, m])), sm = new Map(S.members.filter((m) => m._id).map((m) => [m._id, m]));
+  for (const [id, m] of sm) { const o = bm.get(id); if (o && (o.nach !== m.nach || o.vor !== m.vor)) todo.push(`Umbenennung ${o.nach} ${o.vor} → ${m.nach} ${m.vor}`); else if (!o && bm.size) todo.push(`Neues Mitglied ${m.nach} ${m.vor}`); }
+  for (const [id, o] of bm) if (!sm.has(id) && sm.size) todo.push(`Mitglied ${o.nach} ${o.vor} gelöscht`);
+  const bu = new Map(B.uebungen.filter((u) => u._id).map((u) => [u._id, u])), su = new Map(S.uebungen.filter((u) => u._id).map((u) => [u._id, u]));
+  for (const [id, u] of su) { const o = bu.get(id); if (o && o.datum !== u.datum) todo.push(`Übung ${fmtDate(o.datum)} (${u.art}) → ${fmtDate(u.datum)} verschoben`); else if (!o && bu.size) todo.push(`Neue Übung ${fmtDate(u.datum)} (${u.art})`); }
+  for (const [id, o] of bu) if (!su.has(id) && su.size) todo.push(`Übung ${fmtDate(o.datum)} (${o.art}) gelöscht`);
+  return lines.length || todo.length ? { lines: lines.map((l) => l.t), todo } : null;
+}
+/* Ansehen-Modus: ungespeicherte Eintragungen aus einer alten Sitzung sicher beiseitelegen, statt sie zu verlieren */
+async function stashPending(base, S, fileName) {
+  if (!base || !S) return;
+  const have = await IDB.get('pending');
+  if (!have) await IDB.set('pending', { base, S, fileName, savedAt: Date.now() });
+  APP.pend = have || { base, S, fileName };
+}
 
 /* ---------- Speicher im Browser (IndexedDB) – damit nichts verloren geht ---------- */
 const IDB = {
@@ -1397,8 +1534,7 @@ let persistTimer = null;
 function persist() {
   clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
-    IDB.set('session', { S: APP.S, base: APP.base, bytes: APP.bytes, fileName: APP.fileName, dirty: APP.dirty, lastModified: APP.lastModified, savedAt: Date.now() });
-    if (APP.handle) IDB.set('handle', APP.handle);
+    IDB.set('session', { S: APP.S, base: APP.base, bytes: APP.bytes, fileName: APP.fileName, dirty: APP.dirty, lastModified: APP.lastModified, hasVba: APP.hasVba, handle: APP.handle || null, savedAt: Date.now() });
   }, 300);
 }
 
@@ -1415,20 +1551,33 @@ async function loadBytes(bytes, name, handle, lastModified) {
   const S = await readModel(wb);
   assignIds(S); APP.base = clone(S); APP.pending = null;
   APP.S = S; APP.bytes = bytes; APP.fileName = name; APP.handle = handle || null; APP.lastModified = lastModified || 0; APP.dirty = false;
+  APP.hasVba = await hasMacros(wb.zip);
   await extractLogos(wb);
   recalc();
   APP.view = 'start'; APP.sel = null;
   persist();
   render();
   if (S.warnings.length) S.warnings.forEach((w) => toast(w, 6000));
-  else toast('Datei geladen: ' + name);
+  else toast(`Datei geladen: ${name} · Stand ${fmtStamp(APP.lastModified)}`, 3500);
+}
+/* Alle Wege zum Öffnen (Auswahl, Ablegen, „Öffnen mit“) laufen hier durch – ungespeicherte Eintragungen gehen nicht still verloren */
+async function openBytes(bytes, name, handle, lastModified) {
+  let old = null;
+  if (APP.S && APP.dirty) old = { base: APP.base, S: APP.S, fileName: APP.fileName };
+  else if (!APP.S) { const s = await IDB.get('session'); if (s && s.dirty && s.S) old = { base: s.base, S: s.S, fileName: s.fileName }; }
+  if (old) {
+    if (APP.readOnly) await stashPending(old.base, old.S, old.fileName);
+    else if (!confirm(`In „${old.fileName}“ gibt es noch nicht gespeicherte Änderungen.\n\nBitte zuerst „Speichern“ – dabei wird automatisch mit dem aktuellen Stand der Datei zusammengeführt.\n\nTrotzdem jetzt öffnen und die Änderungen VERWERFEN?`)) return false;
+  }
+  await loadBytes(bytes, name, handle, lastModified);
+  return true;
 }
 async function openFile() {
   try {
     if (window.showOpenFilePicker) {
       const [h] = await window.showOpenFilePicker({ types: [{ description: 'Excel mit Makros', accept: { 'application/vnd.ms-excel.sheet.macroEnabled.12': ['.xlsm'] } }], excludeAcceptAllOption: false });
       const f = await h.getFile();
-      await loadBytes(await f.arrayBuffer(), f.name, h, f.lastModified);
+      await openBytes(await f.arrayBuffer(), f.name, h, f.lastModified);
       return;
     }
   } catch (e) { if (e && e.name === 'AbortError') return; console.warn(e); }
@@ -1436,7 +1585,7 @@ async function openFile() {
 }
 async function onFileInput(f) {
   if (!f) return;
-  try { await loadBytes(await f.arrayBuffer(), f.name, null, f.lastModified); }
+  try { await openBytes(await f.arrayBuffer(), f.name, null, f.lastModified); }
   catch (e) { console.error(e); alert('Die Datei konnte nicht gelesen werden:\n' + e.message); }
 }
 
@@ -1465,15 +1614,24 @@ async function extractLogos(wb) {
 
 /* ---------- Speichern ---------- */
 const XLSM = 'application/vnd.ms-excel.sheet.macroEnabled.12';
-async function buildBlob() {
+async function buildBlob(S = APP.S) {
   const wb = await Workbook.open(APP.bytes);
-  await writeModel(wb, APP.S);
+  await writeModel(wb, S);
   return wb.build();
 }
-async function savedDone(blob) {
-  APP.bytes = await blob.arrayBuffer(); APP.base = clone(APP.S); APP.dirty = false; APP.pending = null;
+/* savedS = genau der Stand, der in die Datei geschrieben wurde. Was danach in der App dazukam, bleibt „nicht gespeichert“. */
+async function savedDone(blob, savedS) {
+  APP.bytes = await blob.arrayBuffer(); APP.base = clone(savedS || APP.S); APP.dirty = savedS ? !sameData(savedS, APP.S) : false; APP.pending = null;
+  APP.hasVba = await hasMacros(APP.bytes);
+  try { APP.S.orphanMarks = await scanOrphans(await Workbook.open(APP.bytes), compute(APP.S)); APP.base.orphanMarks = APP.S.orphanMarks; } catch { /* egal */ }
   recalc(); persist(); render();
 }
+const sameBytes = (a, b) => {
+  if (!a || !b || a.byteLength !== b.byteLength) return false;
+  const x = new Uint8Array(a), y = new Uint8Array(b);
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
+};
 function mergeMsg(rep, elsewhere) {
   let t = elsewhere ? `Die Datei war inzwischen woanders geändert – zusammengeführt. Aus der App übernommen: ${rep.text()}.` : `Übernommen: ${rep.text()}.`;
   if (rep.konflikte.length) t += `\n\nAn beiden Stellen geändert (Wert aus der App genommen):\n• ` + rep.konflikte.slice(0, 8).join('\n• ') + (rep.konflikte.length > 8 ? `\n• … und ${rep.konflikte.length - 8} weitere` : '');
@@ -1481,36 +1639,81 @@ function mergeMsg(rep, elsewhere) {
 }
 async function saveFile(mode) {
   if (!APP.S) return;
-  // PC: direkt in die Datei (vorher automatisch mit dem aktuellen Stand zusammenführen)
+  // PC: direkt in die Datei. Wurde sie inzwischen geändert (z. B. am iPhone in Excel), erst zusammenführen und nachfragen.
   if (mode === 'direct' && APP.handle && APP.handle.createWritable) {
+    if (!APP.hasVba && !confirm('In dieser Datei fehlen die Makros (Kreuzerl-Schutz, PDF-Knöpfe). Trotzdem speichern?')) return;
+    APP.busy = true;
     try {
-      if ((await APP.handle.queryPermission({ mode: 'readwrite' })) !== 'granted' && (await APP.handle.requestPermission({ mode: 'readwrite' })) !== 'granted') throw new Error('Keine Schreibberechtigung');
-      const cur = await APP.handle.getFile();
-      let blob, msg = '';
-      if (APP.lastModified && cur.lastModified > APP.lastModified + 2000) {
-        const r = await mergeWithFile(await cur.arrayBuffer());
-        APP.S = r.S; blob = r.blob; msg = mergeMsg(r.rep, r.changedElsewhere);
-      } else blob = await buildBlob();
-      const w = await APP.handle.createWritable(); await w.write(blob); await w.close();
-      APP.lastModified = (await APP.handle.getFile()).lastModified;
-      await savedDone(blob);
-      if (msg) alert(msg); else toast('Gespeichert in „' + APP.fileName + '“ ✓');
-      return;
-    } catch (e) { console.warn(e); toast('Direktes Speichern nicht möglich – bitte „Abgleichen und speichern“ verwenden.', 5000); saveMenu(true); return; }
+      let cur, fresh;
+      try {
+        if ((await APP.handle.queryPermission({ mode: 'readwrite' })) !== 'granted' && (await APP.handle.requestPermission({ mode: 'readwrite' })) !== 'granted') throw new Error('Keine Schreibberechtigung');
+        cur = await APP.handle.getFile(); fresh = await cur.arrayBuffer();
+      } catch (e) { console.warn(e); toast('Direktes Speichern nicht möglich – bitte „Abgleichen und speichern“ verwenden.', 5000); APP.busy = false; saveMenu(true); return; }
+      if (!sameBytes(fresh, APP.bytes)) {
+        // Die Datei ist nicht mehr die, die geöffnet wurde → zusammenführen
+        let r, vbaOk; const snap = clone(APP.S);
+        try { r = await mergeWithFile(fresh, snap); vbaOk = await hasMacros(fresh); }
+        catch (e) { console.error(e); alert('Die aktuelle Datei konnte nicht gelesen werden:\n' + e.message); return; }
+        if (!r.changedElsewhere && !r.warnings.length && vbaOk) { await writeChecked(r.blob, fresh, 'Gespeichert in „' + APP.fileName + '“ ✓', r.S, snap); return; }
+        APP.pendingMerge = { r, fresh, snap };
+        const warn = r.warnings.length;
+        dialog('Datei wurde inzwischen geändert', `
+          <p style="margin-top:0">Die Datei wurde seit dem Öffnen woanders geändert (z. B. am iPhone in der Excel-App) – Stand jetzt: <b>${esc(fmtStamp(cur.lastModified))}</b>.</p>
+          <p style="white-space:pre-line">${esc(mergeMsg(r.rep, r.changedElsewhere))}</p>
+          ${warn ? `<div class="note err"><b>Bitte zuerst kontrollieren:</b> ${r.warnings.map(esc).join('<br>')}<br>Kreuzerl, die dort seit dem letzten Speichern am PC eingetragen wurden, können an anderer Stelle stehen. Am besten abbrechen, die Datei in Excel am PC (mit Makros) öffnen und prüfen.</div>`
+            : '<p class="small mut">Beim Zusammenführen bleibt alles aus der aktuellen Datei erhalten; nur deine Änderungen aus der App werden darüber eingetragen.</p>'}
+          ${vbaOk ? '' : '<div class="note err"><b>Achtung:</b> In der aktuellen Datei fehlen die Makros (Kreuzerl-Schutz, PDF-Knöpfe). Besser abbrechen und über den OneDrive-Versionsverlauf eine Version mit Makros wiederherstellen.</div>'}`,
+          `<button class="btn" data-a="dlg-close">Abbrechen</button><span class="grow"></span><button class="btn ${warn || !vbaOk ? 'danger' : 'pri'}" data-a="save-merged">${warn || !vbaOk ? 'Trotzdem zusammenführen' : 'Zusammenführen und speichern'}</button>`);
+        return;
+      }
+      let blob; const snap = clone(APP.S);
+      try { blob = await buildBlob(snap); } catch (e) { console.error(e); alert('Speichern nicht möglich:\n' + e.message); return; }
+      await writeChecked(blob, fresh, null, null, snap);
+    } finally { APP.busy = false; }
+    return;
   }
+  const snap = clone(APP.S);
   let blob = APP.pending;
-  if (!blob) { try { blob = await buildBlob(); } catch (e) { console.error(e); alert('Speichern nicht möglich:\n' + e.message); return; } }
-  deliver(blob, mode);
+  if (!blob) { try { blob = await buildBlob(snap); } catch (e) { console.error(e); alert('Speichern nicht möglich:\n' + e.message); return; } }
+  deliver(blob, mode, snap);
 }
-async function deliver(blob, mode) {
+/* Schreibt nur, wenn die Datei noch genau den Inhalt „expected“ hat – sonst wird neu abgeglichen */
+async function writeChecked(blob, expected, msg, newS, snap) {
+  try {
+    const now = await (await APP.handle.getFile()).arrayBuffer();
+    if (!sameBytes(now, expected)) { toast('Die Datei wurde gerade nochmal geändert – es wird neu abgeglichen …', 4000); APP.busy = false; setTimeout(() => saveFile('direct'), 0); return false; }
+  } catch { /* Lesen nicht möglich – Schreiben versuchen, Fehler kommt unten */ }
+  try { const w = await APP.handle.createWritable(); await w.write(blob); await w.close(); }
+  catch (e) {
+    console.warn(e);
+    alert('Die Datei konnte nicht gespeichert werden – wahrscheinlich ist sie gerade in Excel geöffnet.\n\nBitte die Datei in Excel schließen und dann nochmal „Speichern“ drücken. Deine Eintragungen bleiben in der App erhalten.\n\n(' + (e.name || '') + ' ' + (e.message || '') + ')');
+    return false;
+  }
+  if (newS) {
+    // Während des Schreibens in der App Geändertes nicht verlieren: auf das Ergebnis übertragen
+    if (snap && !sameData(snap, APP.S)) APP.S = mergeModels(snap, APP.S, newS).S; else APP.S = newS;
+  }
+  try { APP.lastModified = (await APP.handle.getFile()).lastModified; } catch { APP.lastModified = Date.now(); }
+  await savedDone(blob, newS || snap);
+  toast(msg || 'Gespeichert in „' + APP.fileName + '“ ✓');
+  return true;
+}
+async function deliver(blob, mode, snap) {
   const file = new File([blob], APP.fileName || 'Jahresplan.xlsm', { type: XLSM });
+  if (APP.handle && !APP.pending) {
+    // Am PC mit direktem Zugriff: das ist nur eine Kopie – die Datei selbst ist damit NICHT gespeichert
+    const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name.replace(/\.xlsm$/i, '') + '_Kopie.xlsm'; document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+    toast('Kopie heruntergeladen – die Datei selbst ist noch nicht gespeichert.', 5000);
+    return;
+  }
   if (mode === 'share' && navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); await savedDone(blob); toast('Im Teilen-Menü „In Dateien sichern“ → OneDrive → „Ersetzen“.', 5000); return; }
+    try { await navigator.share({ files: [file] }); await savedDone(blob, snap); toast('Im Teilen-Menü „In Dateien sichern“ → OneDrive → „Ersetzen“.', 5000); return; }
     catch (e) { if (e.name === 'AbortError') return; }
   }
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-  await savedDone(blob);
+  await savedDone(blob, snap);
   toast('Heruntergeladen: ' + file.name + ' – in OneDrive / Google Drive die alte Datei damit ersetzen.', 6000);
 }
 /* Handy: aktuelle Datei aus OneDrive wählen → zusammenführen → speichern */
@@ -1521,6 +1724,7 @@ async function onMergeInput(f) {
     APP.S = r.S; APP.pending = r.blob; APP.fileName = f.name; recalc(); render();
     const canShare = navigator.canShare && navigator.canShare({ files: [new File([r.blob], f.name, { type: XLSM })] });
     dialog('Abgeglichen ✓', `<p style="margin-top:0;white-space:pre-line">${esc(mergeMsg(r.rep, r.changedElsewhere))}</p>
+      ${r.warnings.length ? `<div class="note err"><b>Bitte kontrollieren:</b> ${r.warnings.map(esc).join('<br>')}</div>` : ''}
       <p class="small mut">Jetzt in OneDrive sichern: im Teilen-Menü <b>„In Dateien sichern“</b> → OneDrive → denselben Ordner → <b>„Ersetzen“</b>.</p>`,
       `${canShare ? '<button class="btn pri" data-a="save-share">Teilen → OneDrive</button>' : ''}<span class="grow"></span><button class="btn ${canShare ? '' : 'pri'}" data-a="save-download">Herunterladen</button>`);
   } catch (e) { console.error(e); alert('Abgleich nicht möglich:\n' + e.message); }
@@ -1575,9 +1779,10 @@ function render() {
   document.body.classList.toggle('nofile', !S);
   const org = S ? orgName() : '';
   $('#hdrTitle').textContent = S && org ? 'FF ' + org : 'Übungsbuch';
-  $('#hdrSub').innerHTML = S ? `Übungsbuch · ${esc(APP.fileName)} · ${APP.dirty ? '<span class="dirty-dot"></span>nicht gespeichert' : 'gespeichert'}` : '';
+  $('#hdrSub').innerHTML = !S ? '' : APP.readOnly ? `Ansehen · Stand ${esc(fmtStamp(APP.lastModified))}`
+    : `${esc(APP.fileName)} · ${APP.dirty ? '<span class="dirty-dot"></span>nicht gespeichert' : 'Stand ' + esc(fmtStamp(APP.lastModified))}`;
   const sb = $('#btnSave');
-  sb.classList.toggle('hidden', !S); sb.classList.toggle('dirty', !!APP.dirty);
+  sb.classList.toggle('hidden', !S || APP.readOnly); sb.classList.toggle('dirty', !!APP.dirty);
   sb.innerHTML = `${IC.save}<span>Speichern</span>`;
   const bot = $('#bottom');
   if (!S) { bot.innerHTML = ''; $('#main').innerHTML = startScreen(); return; }
@@ -1610,7 +1815,9 @@ function startScreen() {
   </div>
   <div class="start-card drop" id="drop">
     <button class="btn pri block" data-a="open">${IC.file} Excel-Datei öffnen</button>
-    <p class="mut small" style="margin:0">Die <b>.xlsm</b> aus OneDrive oder Google Drive wählen (oder hierher ziehen). Beim Speichern wird alles wieder in dieselbe Datei geschrieben.</p>
+    ${APP.readOnly
+      ? `<p class="mut small" style="margin:0">Die <b>Jahresplan…xlsm</b> aus OneDrive wählen: Durchsuchen → OneDrive. Am iPhone zeigt die App Übersicht, Anwesenheit und Auswertungen und druckt PDFs. <b>Eingetragen wird in der Excel-App</b> – die speichert direkt ins OneDrive.</p>${excelBtn('Excel-App öffnen', 'btn block')}`
+      : `<p class="mut small" style="margin:0">Die <b>.xlsm</b> aus dem OneDrive-Ordner wählen (oder hierher ziehen). Beim Speichern wird alles wieder direkt in dieselbe Datei geschrieben.</p>`}
     <div id="restore"></div>
   </div>
   <p class="start-foot mut small">Die Daten bleiben auf deinem Gerät – es wird nichts hochgeladen.</p>`;
@@ -1631,7 +1838,21 @@ function viewStart() {
   const next = ex.filter((u) => u.datum >= C.today).slice(0, 4);
   const todo = ex.filter((u) => uebungMarks(u).todo);
   const pfl = C.ex.length;
-  const warn = S.warnings.map((w) => `<div class="note">${esc(w)}</div>`).join('');
+  let warn = S.warnings.map((w) => `<div class="note">${esc(w)}</div>`).join('');
+  if (!APP.hasVba) warn = `<div class="note err"><b>Achtung: In dieser Datei fehlen die Makros</b> (Kreuzerl-Schutz, PDF-Knöpfe, Sortieren). Sie wurden wahrscheinlich von einem Programm beim Speichern entfernt. Bitte in OneDrive bei der Datei über „Versionsverlauf“ die letzte Version mit Makros wiederherstellen.</div>` + warn;
+  if (APP.readOnly) {
+    const pc = pendingChanges();
+    warn = `<div class="card accent"><h2>Eintragen in der Excel-App</h2>
+      <p class="small" style="margin-top:0">Auf diesem Gerät: <b>Ansehen &amp; Drucken</b>. Kreuzerl und Gutpunkte trägst du in der Excel-App ein – sie speichert direkt in die Datei im OneDrive. Danach hier <b>„Neu öffnen“</b>, dann siehst du den neuen Stand.</p>
+      <p class="small mut">Geöffneter Stand: <b>${esc(fmtStamp(APP.lastModified))}</b></p>
+      <div class="row">${excelBtn()}<button class="btn" data-a="open">Neu öffnen</button></div></div>`
+      + (pc ? `<div class="card" style="border-left:5px solid var(--warning)"><h2>Noch nicht übertragen</h2>
+      <p class="small" style="margin-top:0">Diese Eintragungen wurden früher in der App gemacht, aber nie in die Datei gespeichert${APP.pend.fileName ? ` (${esc(APP.pend.fileName)})` : ''}. Was schon in der Datei steht, verschwindet hier von selbst.</p>
+      ${pc.lines.length ? `<p class="small"><b>In der Excel-App nachtragen:</b></p><div class="small" style="max-height:220px;overflow:auto;line-height:1.6">${pc.lines.map((l) => `<div>• ${esc(l)}</div>`).join('')}</div>` : ''}
+      ${pc.todo.length ? `<p class="small"><b>Am PC erledigen:</b></p><div class="small" style="line-height:1.6">${pc.todo.map((l) => `<div>• ${esc(l)}</div>`).join('')}</div>` : ''}
+      <div class="row" style="margin-top:10px"><button class="btn danger" data-a="ro-discard">Liste verwerfen</button></div></div>` : '')
+      + warn;
+  }
   const bad = C.check.filter((c) => !c.ok);
   return `${warn}
   <div class="kpis" style="margin-bottom:12px">
@@ -1700,18 +1921,20 @@ function viewAnw() {
   const t = C.artIdx(u.art);
   if ([T.AS, T.MA, T.EG, T.ASS, T.EGS].includes(t)) {
     const gps = C.gps.filter((g) => g.datum === u.datum && g.uebung && g.uebung.row === u.row);
-    body += `<div class="card"><div class="sec-h"><h3>Gäste (Gutpunkte)</h3><span class="grow"></span><button class="btn sm" data-a="gp-add" data-d="${u.datum}">+ Gast eintragen</button></div>
+    body += `<div class="card"><div class="sec-h"><h3>Gäste (Gutpunkte)</h3><span class="grow"></span>${APP.readOnly ? '' : `<button class="btn sm" data-a="gp-add" data-d="${u.datum}">+ Gast eintragen</button>`}</div>
       <p class="mut small" style="margin:0 0 6px">Kameraden, die nicht in diesem Bereich eingeteilt sind – zählt in ihrem Zug als besuchte Übung.</p>
-      ${gps.length ? gps.map((g) => `<div class="att"><div class="nm"><div class="t">${esc(g.kamerad)}</div><div class="s">${esc(g.zug || '')} · zählt: ${esc(g.zaehlt)}</div></div><button class="btn sm danger" data-a="gp-del" data-i="${g.row}">Entfernen</button></div>`).join('') : '<div class="mut small">Keine Gäste.</div>'}</div>`;
+      ${gps.length ? gps.map((g) => `<div class="att"><div class="nm"><div class="t">${esc(g.kamerad)}</div><div class="s">${esc(g.zug || '')} · zählt: ${esc(g.zaehlt)}</div></div>${APP.readOnly ? '' : `<button class="btn sm danger" data-a="gp-del" data-i="${g.row}">Entfernen</button>`}</div>`).join('') : '<div class="mut small">Keine Gäste.</div>'}</div>`;
   }
   const past = u.datum <= C.today;
   return head + picker + `<div class="card" style="border-left:4px solid var(--brand-ink)">
     <div class="row"><div class="grow"><div style="font-size:18px;font-weight:800">${weekday(u.datum)}, ${fmtDate(u.datum)} ${u.zeit !== '' ? '· ' + esc(fmtTime(u.zeit)) : ''}</div>
     <div class="mut">${artChip(u)} ${esc([u.thema, u.gest, u.ort].filter(Boolean).join(' · '))}</div></div>
-    <button class="btn sm" data-a="ueb-edit" data-i="${u.row}">Bearbeiten</button></div>
+    <button class="btn sm" data-a="ueb-edit" data-i="${u.row}">${APP.readOnly ? 'Details' : 'Bearbeiten'}</button></div>
     ${!past ? '<div class="note" style="margin:10px 0 0">Diese Übung liegt in der Zukunft – Kreuzerl zählen erst ab dem Übungstag.</div>' : ''}
     <div class="counter" style="margin-top:10px"><span class="x">${tx} da</span><span class="e">${te} entschuldigt</span>${tg ? `<span class="g">${tg} Gutpunkt</span>` : ''}</div>
-    <p class="mut small" style="margin:8px 0 0">Tippen: <b>X</b> = da · <b>E</b> = entschuldigt · <b>G</b> = Gutpunkt · nochmal tippen = leer (nicht da)</p>
+    ${APP.readOnly
+      ? `<div class="row" style="margin-top:10px"><span class="mut small grow">Nur ansehen – eingetragen wird in der Excel-App (Reiter ${esc(sh.map((d) => d.name).join(' / '))}).</span>${excelBtn('In Excel eintragen', 'btn sm pri')}</div>`
+      : '<p class="mut small" style="margin:8px 0 0">Tippen: <b>X</b> = da · <b>E</b> = entschuldigt · <b>G</b> = Gutpunkt · nochmal tippen = leer (nicht da)</p>'}
   </div>` + body;
 }
 function attRow(d, m, col, v, s) {
@@ -1734,7 +1957,7 @@ function attGrid() {
   }).join('');
   return sel + `<div class="tw"><table class="t grid"><thead><tr><th class="nm">Name</th><th class="n">Soll</th><th class="n">Teiln.</th><th class="n">Ent.</th><th class="n">Bet.</th>${th}</tr></thead><tbody>${rows}
     <tr><td class="nm mut">Teilnehmer</td><td></td><td></td><td></td><td></td>${L.cols.map((c) => `<td class="n mut" style="text-align:center">${c.teilnehmer}</td>`).join('')}</tr></tbody></table></div>
-    <p class="mut small">Zelle antippen: leer → X → E → G → leer. Rote Datumsköpfe = Übung des anderen Zugs, grün = Sonderübung.</p>`;
+    <p class="mut small">${APP.readOnly ? 'Nur ansehen.' : 'Zelle antippen: leer → X → E → G → leer.'} Rote Datumsköpfe = Übung des anderen Zugs, grün = Sonderübung.</p>`;
 }
 function setMark(k, v) {
   if (v) APP.S.kreuzerl[k] = v; else delete APP.S.kreuzerl[k];
@@ -1750,7 +1973,7 @@ function viewUeb() {
   const months = {};
   for (const u of withDate) { const d = serialToDate(u.datum); const k = d.getUTCFullYear() * 100 + d.getUTCMonth(); (months[k] = months[k] || []).push(u); }
   const MN = ['Jänner', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
-  return `<div class="row" style="margin-bottom:12px"><button class="btn pri" data-a="ueb-new">+ Neue Übung</button><span class="mut small grow">${withDate.length} Termine · ${S.uebungen.length}/300 Zeilen</span></div>
+  return `<div class="row" style="margin-bottom:12px">${APP.readOnly ? '' : '<button class="btn pri" data-a="ueb-new">+ Neue Übung</button>'}<span class="mut small grow">${withDate.length} Termine · ${S.uebungen.length}/300 Zeilen</span></div>
   ${noDate.length ? `<div class="card"><h2>Ohne Datum (zählen nirgends)</h2><div class="list">${noDate.map((u) => uebLi(u, 'edit')).join('')}</div></div>` : ''}
   ${Object.keys(months).map((k) => `<div class="card"><h2>${MN[k % 100]} ${Math.floor(k / 100)}</h2><div class="list">${months[k].map((u) => uebLi(u, 'edit')).join('')}</div></div>`).join('') || '<div class="card empty">Noch keine Übungen.</div>'}`;
 }
@@ -1759,7 +1982,8 @@ function uebForm(i) {
   const u = isNew ? { datum: '', art: '', thema: '', zeit: '', gest: '', ort: '', bem: '' } : S.uebungen[i];
   const mk = !isNew ? uebungMarks({ ...u, row: i }) : { n: 0 };
   const arten = S.listen.arten.filter(Boolean);
-  dialog(isNew ? 'Neue Übung' : 'Übung bearbeiten', `
+  const ro = APP.readOnly;
+  dialog(isNew ? 'Neue Übung' : ro ? 'Übung' : 'Übung bearbeiten', `<fieldset class="form" ${ro ? 'disabled' : ''}>
     <div class="f2"><div class="f"><label>Datum</label><input type="date" id="fDatum" value="${serialToIso(u.datum)}"></div>
     <div class="f"><label>Uhrzeit</label><input id="fZeit" value="${esc(fmtTime(u.zeit))}" placeholder="18:00 oder ganztags"></div></div>
     <div class="f"><label>Übungsart</label><select id="fArt"><option value=""></option>${arten.map((a) => `<option ${eq(a, u.art) ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select></div>
@@ -1767,8 +1991,10 @@ function uebForm(i) {
     <div class="f"><label>Übungsgestaltung</label><input id="fGest" value="${esc(u.gest)}"></div>
     <div class="f2"><div class="f"><label>Ort</label><input id="fOrt" value="${esc(u.ort)}"></div><div class="f"><label>Bemerkung</label><input id="fBem" value="${esc(u.bem)}"></div></div>
     ${mk.n ? `<div class="note">Bei dieser Übung sind schon ${mk.n} Kreuzerl eingetragen. Ändert sich das Datum, wandern sie mit.</div>` : ''}
-    <p class="mut small">Sonstiger Termin = nur im Jahresplan (keine Anwesenheit). Sonderübungen zählen nicht zum Soll, werden aber gutgeschrieben.</p>`,
-    `${!isNew ? `<button class="btn danger" data-a="ueb-del" data-i="${i}">Löschen</button>` : ''}<span class="grow"></span><button class="btn" data-a="dlg-close">Abbrechen</button><button class="btn pri" data-a="ueb-save" data-i="${isNew ? '' : i}">Speichern</button>`);
+    <p class="mut small">Sonstiger Termin = nur im Jahresplan (keine Anwesenheit). Sonderübungen zählen nicht zum Soll, werden aber gutgeschrieben.</p></fieldset>
+    ${ro ? '<p class="mut small">Übungen bitte am PC ändern.</p>' : ''}`,
+    ro ? '<span class="grow"></span><button class="btn" data-a="dlg-close">Schließen</button>'
+      : `${!isNew ? `<button class="btn danger" data-a="ueb-del" data-i="${i}">Löschen</button>` : ''}<span class="grow"></span><button class="btn" data-a="dlg-close">Abbrechen</button><button class="btn pri" data-a="ueb-save" data-i="${isNew ? '' : i}">Speichern</button>`);
 }
 function uebSave(i) {
   const S = APP.S;
@@ -1810,7 +2036,7 @@ function viewMit() {
   for (const m of list) { const k = m.zug || 'Kommando / ohne Zug'; (groups[k] = groups[k] || []).push(m); }
   const kam = Object.fromEntries(C.kam.map((k) => [k.m.row, k]));
   const tags = (m) => [eq(m.ats, 'Ja') ? 'ATS' : '', eq(m.ma, 'Ja') ? 'MA' : '', eq(m.eg, 'Ja') ? 'EG' : '', eq(m.ch, 'Ja') ? 'Charge' : '', eq(m.reserve, 'Ja') ? 'Reserve' : ''].filter(Boolean);
-  return `<div class="row" style="margin-bottom:10px"><button class="btn pri" data-a="mit-new">+ Neuer Kamerad</button><button class="btn" data-a="mit-sort">Nach Zug/Gruppe sortieren</button><span class="mut small grow">${C.valid.length} Mitglieder</span></div>
+  return `<div class="row" style="margin-bottom:10px">${APP.readOnly ? '' : '<button class="btn pri" data-a="mit-new">+ Neuer Kamerad</button><button class="btn" data-a="mit-sort">Nach Zug/Gruppe sortieren</button>'}<span class="mut small grow">${C.valid.length} Mitglieder</span></div>
   <input class="search" placeholder="Suchen…" value="${esc(APP.memberQ)}" data-a="mit-q" style="margin-bottom:12px">
   ${Object.entries(groups).map(([g, ms]) => `<div class="card"><h2>${esc(g)} <span class="mut" style="font-weight:400">(${ms.length})</span></h2><div class="list">${ms.map((m) => {
     const k = kam[m.i];
@@ -1825,16 +2051,18 @@ function mitForm(i) {
   const k = !isNew ? APP.C.kam.find((x) => x.m.row === +i) : null;
   const fk = S.listen.funktionen.includes(m.funktion) || m.funktion === '' ? S.listen.funktionen : [...S.listen.funktionen, m.funktion];
   const cb = (id, label, v) => `<label><input type="checkbox" id="${id}" ${eq(v, 'Ja') ? 'checked' : ''}> ${label}</label>`;
-  dialog(isNew ? 'Neuer Kamerad' : 'Kamerad bearbeiten', `
+  const ro = APP.readOnly;
+  dialog(isNew ? 'Neuer Kamerad' : ro ? 'Kamerad' : 'Kamerad bearbeiten', `<fieldset class="form" ${ro ? 'disabled' : ''}>
     <div class="f2"><div class="f"><label>Nachname</label><input id="mNach" value="${esc(m.nach)}" autocomplete="off"></div><div class="f"><label>Vorname</label><input id="mVor" value="${esc(m.vor)}" autocomplete="off"></div></div>
     <div class="f2"><div class="f"><label>Zug</label><select id="mZug"><option value="">– ohne Zug (Kommando) –</option>${S.listen.zuege.filter(Boolean).map((z) => `<option ${eq(z, m.zug) ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select></div>
     <div class="f"><label>Gruppe</label><select id="mGr"><option value=""></option>${[1, 2, 3].map((g) => `<option ${str(m.gruppe) === String(g) ? 'selected' : ''}>${g}</option>`).join('')}</select></div></div>
     <div class="tg">${cb('mAts', 'Atemschutzträger', m.ats)}${cb('mMa', 'Maschinist', m.ma)}${cb('mEg', 'Einsatzgruppe', m.eg)}${cb('mCh', 'Charge', m.ch)}${cb('mRes', 'Reserve / 65+', m.reserve)}</div>
     <div class="f"><label>Funktion</label><select id="mFkt"><option value=""></option>${fk.map((f) => `<option ${f === m.funktion ? 'selected' : ''}>${esc(f)}</option>`).join('')}</select></div>
-    <div class="f"><label>Bemerkung</label><input id="mBem" value="${esc(m.bem)}" placeholder="z. B. ausgetreten 2027"></div>
+    <div class="f"><label>Bemerkung</label><input id="mBem" value="${esc(m.bem)}" placeholder="z. B. ausgetreten 2027"></div></fieldset>
     ${k && !k.res ? `<div class="note ${k.color === 2 ? 'err' : k.color === 1 ? '' : 'ok'}">Beteiligung gesamt: <b>${pct(k.T)}</b> · Übungen gesamt: ${k.N} · ${esc(k.U)}</div>` : ''}
-    ${!isNew ? '<p class="mut small">Ausgetretene am besten nicht löschen, sondern in „Bemerkung“ vermerken. Namensänderungen nehmen Kreuzerl und Gutpunkte mit.</p>' : ''}`,
-    `${!isNew ? `<button class="btn danger" data-a="mit-del" data-i="${i}">Löschen</button>` : ''}<span class="grow"></span><button class="btn" data-a="dlg-close">Abbrechen</button><button class="btn pri" data-a="mit-save" data-i="${isNew ? '' : i}">Speichern</button>`);
+    ${ro ? '<p class="mut small">Mitglieder bitte am PC ändern.</p>' : !isNew ? '<p class="mut small">Ausgetretene am besten nicht löschen, sondern in „Bemerkung“ vermerken. Namensänderungen nehmen Kreuzerl und Gutpunkte mit.</p>' : ''}`,
+    ro ? '<span class="grow"></span><button class="btn" data-a="dlg-close">Schließen</button>'
+      : `${!isNew ? `<button class="btn danger" data-a="mit-del" data-i="${i}">Löschen</button>` : ''}<span class="grow"></span><button class="btn" data-a="dlg-close">Abbrechen</button><button class="btn pri" data-a="mit-save" data-i="${isNew ? '' : i}">Speichern</button>`);
 }
 function mitSave(i) {
   const S = APP.S;
@@ -1869,11 +2097,11 @@ function mitDel(i) {
 function viewGut() {
   const C = APP.C;
   const list = [...C.gps].sort((a, b) => N(b.datum) - N(a.datum));
-  return `<div class="row" style="margin-bottom:10px"><button class="btn pri" data-a="gp-add">+ Gutpunkt</button><span class="mut small grow">${list.length}/200</span></div>
+  return `<div class="row" style="margin-bottom:10px">${APP.readOnly ? '' : '<button class="btn pri" data-a="gp-add">+ Gutpunkt</button>'}<span class="mut small grow">${list.length}/200</span></div>
   <div class="note small">Gutpunkt = ein Kamerad besucht eine Atemschutz-, Maschinisten- oder Einsatzgruppenübung, ohne in diesem Bereich eingeteilt zu sein. Zählt in seinem Zug als besuchte Übung. „Zählt = nein“: der Kamerad ist in dem Bereich – dann dort abhaken.</div>
   <div class="card">${list.length ? `<div class="list">${list.map((g) => `<div class="li" style="cursor:default">${dateBox(g.datum, true)}<div class="main"><div class="t">${esc(g.kamerad)}</div>
     <div class="s">${esc([g.art, g.zug, 'zählt: ' + (g.zaehlt || '–'), g.bem].filter(Boolean).join(' · '))}</div></div>
-    ${g.zaehlt !== 'ja' ? `<span class="chip red">${esc(g.zaehlt || '?')}</span>` : ''}<button class="btn sm danger" data-a="gp-del" data-i="${g.row}">✕</button></div>`).join('')}</div>` : '<div class="empty">Keine Gutpunkte.</div>'}</div>`;
+    ${g.zaehlt !== 'ja' ? `<span class="chip red">${esc(g.zaehlt || '?')}</span>` : ''}${APP.readOnly ? '' : `<button class="btn sm danger" data-a="gp-del" data-i="${g.row}">✕</button>`}</div>`).join('')}</div>` : '<div class="empty">Keine Gutpunkte.</div>'}</div>`;
 }
 function gpForm(datum) {
   const S = APP.S, C = APP.C;
@@ -1957,7 +2185,17 @@ function viewDruck() {
 function viewEinst() {
   const S = APP.S, C = APP.C, st = S.settings;
   const inp = (id, v, ph = '') => `<input id="${id}" data-a="set" value="${esc(v)}" placeholder="${esc(ph)}">`;
-  return `<div class="card"><h2>Einstellungen</h2>
+  const ro = APP.readOnly, mode = LSX.get('ub.mode') || 'auto';
+  return `<div class="card accent"><h2>Dieses Gerät</h2>
+    <div class="f"><label>Modus</label><select data-a="mode">
+      <option value="auto" ${mode === 'auto' ? 'selected' : ''}>Automatisch (jetzt: ${CAN_WRITE ? 'Bearbeiten' : 'Ansehen &amp; Drucken'})</option>
+      <option value="view" ${mode === 'view' ? 'selected' : ''}>Ansehen &amp; Drucken – eintragen in der Excel-App (iPhone)</option>
+      <option value="edit" ${mode === 'edit' ? 'selected' : ''}>Bearbeiten und direkt in die Datei speichern (PC)</option></select></div>
+    <div class="f"><label>Link zur Excel-Datei (für „In Excel eintragen“)</label><input data-a="xlink" value="${esc(LSX.get('ub.excelLink'))}" placeholder="https://d.docs.live.net/…/Jahresplan_2027.xlsm" autocomplete="off"></div>
+    <p class="mut small" style="margin-top:-4px">Am PC in Excel: <b>Datei › Informationen › Pfad kopieren</b> und hier einfügen. Leer lassen = der Knopf öffnet nur die Excel-App (dort die Datei unter „Angeheftet“ wählen).</p>
+    <div class="row">${excelBtn('Excel-Link testen', 'btn')}</div></div>
+  <fieldset class="form" ${ro ? 'disabled' : ''}>
+  <div class="card"><h2>Einstellungen</h2>${ro ? '<p class="mut small" style="margin-top:0">Nur am PC änderbar.</p>' : ''}
     <div class="f2"><div class="f"><label>Stunden je Übung</label>${inp('sStd', st.stunden)}</div><div class="f"><label>Mindestbeteiligung in %</label>${inp('sMin', isNum(st.mindest) ? xround(st.mindest * 100, 2) : '')}</div></div>
     <div class="f"><label>Jahr auf den Druckblättern (leer = automatisch → ${C.jahr})</label>${inp('sJahr', st.jahr, 'automatisch')}</div>
     <div class="f"><label>Hinweistext unten im Jahresplan</label><textarea id="sHin" data-a="set">${esc(st.hinweis)}</textarea></div></div>
@@ -1967,10 +2205,11 @@ function viewEinst() {
     </tbody></table></div>
     <h3>Fahrzeuge (Einsatzbericht Rückseite)</h3>
     <div class="row">${S.kommando.fahrzeuge.map((f) => `<input data-a="fzg" data-r="${f.r}" value="${esc(f.name)}" style="width:120px;border:1px solid var(--border);border-radius:8px;padding:8px">`).join('')}</div></div>
+  </fieldset>
   <div class="card"><h2>Datencheck</h2>${C.check.map((c) => `<div class="row small" style="padding:6px 0;border-bottom:1px solid var(--border)"><span style="width:20px">${c.ok ? '✅' : '⚠️'}</span><b class="grow">${esc(c.label)}</b><span class="mut">${esc(c.msg)}</span></div>`).join('')}</div>
-  <div class="card"><h2>Datei</h2><p class="small mut" style="margin-top:0">Geöffnet: <b>${esc(APP.fileName)}</b>${APP.handle ? ' (direktes Speichern möglich)' : ''}</p>
-    <div class="row"><button class="btn" data-a="open">Andere Datei öffnen</button><button class="btn" data-a="save-download">Kopie herunterladen</button><button class="btn pri" data-a="ny-form">Neues Jahr anlegen</button><button class="btn danger" data-a="close-file">Datei schließen</button></div>
-    <p class="mut small">Wichtig: Wird die Datei gleichzeitig in Excel geändert, gewinnt der zuletzt gespeicherte Stand. Vor dem Arbeiten am besten immer die aktuelle Datei öffnen.</p></div>`;
+  <div class="card"><h2>Datei</h2><p class="small mut" style="margin-top:0">Geöffnet: <b>${esc(APP.fileName)}</b> · Stand ${esc(fmtStamp(APP.lastModified))}${APP.handle ? ' · direktes Speichern möglich' : ''}${APP.hasVba ? ' · Makros vorhanden ✓' : ' · <b style="color:var(--danger-ink)">Makros fehlen!</b>'}</p>
+    <div class="row"><button class="btn" data-a="open">${ro ? 'Neu öffnen' : 'Andere Datei öffnen'}</button>${ro ? '' : '<button class="btn" data-a="save-download">Kopie herunterladen</button><button class="btn pri" data-a="ny-form">Neues Jahr anlegen</button>'}<button class="btn danger" data-a="close-file">Datei schließen</button></div>
+    <p class="mut small">${ro ? 'Am iPhone wird in der Excel-App eingetragen. Mitglieder, Übungen und das neue Jahr bitte am PC bearbeiten.' : 'Wurde die Datei inzwischen in Excel (z. B. am iPhone) geändert, führt die App beim Speichern beide Stände zusammen und fragt vorher nach.'}</p></div>`;
 }
 function mehrSheet() {
   const C = APP.C;
@@ -2058,6 +2297,9 @@ async function newYearCreate() {
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-a]'); if (!el) return;
   const a = el.dataset.a, i = el.dataset.i;
+  const MUT = ['mark', 'cycle', 'ueb-new', 'ueb-save', 'ueb-del', 'mit-new', 'mit-save', 'mit-del', 'mit-sort', 'gp-add', 'gp-save', 'gp-del', 'save', 'save-direct', 'save-share', 'save-merge', 'save-download', 'save-merged', 'ny-form', 'ny-create'];
+  if (MUT.includes(a) && roGuard()) return;
+  if (MUT.includes(a) && APP.busy) { toast('Speichert gerade … bitte kurz warten'); return; }
   switch (a) {
     case 'open': closeDlg(); openFile(); break;
     case 'go': closeDlg(); APP.view = el.dataset.v; render(); window.scrollTo(0, 0); break;
@@ -2067,6 +2309,12 @@ document.addEventListener('click', async (e) => {
     case 'save-share': closeDlg(); saveFile('share'); break;
     case 'save-merge': $('#mergeIn').click(); break;
     case 'save-download': closeDlg(); saveFile('download'); break;
+    case 'save-merged': closeDlg(); if (APP.pendingMerge) {
+      const pm = APP.pendingMerge; APP.pendingMerge = null;
+      if (!sameData(pm.snap, APP.S)) { toast('In der App wurde inzwischen etwas geändert – es wird neu abgeglichen …', 4000); saveFile('direct'); break; }
+      APP.busy = true; try { await writeChecked(pm.r.blob, pm.fresh, 'Zusammengeführt und gespeichert ✓', pm.r.S, pm.snap); } finally { APP.busy = false; }
+    } break;
+    case 'ro-discard': if (confirm('Liste der nicht übertragenen Eintragungen verwerfen? (Erst, wenn du sie in der Excel-App nachgetragen hast.)')) { APP.pend = null; await IDB.del('pending'); render(); } break;
     case 'dlg-close': closeDlg(); break;
     case 'att-open': APP.sel = +i; APP.view = 'anw'; APP.attMode = 'liste'; render(); window.scrollTo(0, 0); break;
     case 'att-sel': APP.sel = +i; render(); break;
@@ -2097,6 +2345,10 @@ document.addEventListener('change', (e) => {
   const el = e.target;
   const a = el.dataset.a;
   if (a === 'attsheet') { APP.attSheet = el.value; render(); }
+  if (a === 'mode') { LSX.set('ub.mode', el.value === 'auto' ? '' : el.value); applyMode(); render(); toast(APP.readOnly ? 'Dieses Gerät: Ansehen & Drucken' : 'Dieses Gerät: Bearbeiten'); return; }
+  if (a === 'xlink') { LSX.set('ub.excelLink', el.value.trim()); render(); toast('Excel-Link gespeichert'); return; }
+  if (['set', 'kom', 'fzg'].includes(a) && APP.readOnly) { render(); roInfo(); return; }
+  if (['set', 'kom', 'fzg'].includes(a) && APP.busy) { render(); toast('Speichert gerade … bitte kurz warten'); return; }
   if (a === 'gp-ueb') gpForm(el.value);
   if (a === 'set') {
     const S = APP.S, v = el.value.trim();
@@ -2116,33 +2368,43 @@ document.addEventListener('input', (e) => {
     const s = $('[data-a="mit-q"]'); s.focus(); s.setSelectionRange(pos, pos);
   }
 });
-window.addEventListener('beforeunload', (e) => { if (APP.dirty) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', (e) => { if (APP.dirty && !APP.readOnly) { e.preventDefault(); e.returnValue = ''; } });
 
 async function restoreSession() {
   const s = await IDB.get('session');
   if (!s) return;
-  APP.S = s.S; assignIds(APP.S); APP.base = s.base || clone(s.S); APP.pending = null; APP.bytes = s.bytes; APP.fileName = s.fileName; APP.dirty = s.dirty; APP.lastModified = s.lastModified || 0;
-  APP.handle = (await IDB.get('handle')) || null;
+  APP.S = s.S; assignIds(APP.S); APP.base = s.base || clone(s.S); APP.pending = null; APP.bytes = s.bytes; APP.fileName = s.fileName; APP.dirty = s.dirty; APP.lastModified = s.lastModified || 0; APP.hasVba = s.hasVba !== false;
+  APP.handle = s.handle && s.handle.name === s.fileName ? s.handle : null;
+  if (APP.readOnly && APP.dirty) { await stashPending(APP.base, APP.S, APP.fileName); APP.S = clone(APP.base); APP.dirty = false; persist(); }
   try { await extractLogos(await Workbook.open(APP.bytes)); } catch { /* egal */ }
   recalc(); render();
-  toast('Letzter Stand wiederhergestellt' + (APP.dirty ? ' – noch nicht gespeichert!' : ''));
+  toast('Letzter Stand wiederhergestellt' + (APP.dirty ? (APP.readOnly ? ' – mit nicht übertragenen Eintragungen' : ' – noch nicht gespeichert!') : '') + ` (Stand ${fmtStamp(APP.lastModified)})`, 4000);
 }
 
 async function init() {
   $('#fileIn').addEventListener('change', (e) => onFileInput(e.target.files[0]));
   $('#mergeIn').addEventListener('change', (e) => onMergeInput(e.target.files[0]));
+  applyMode();
   render();
+  IDB.del('handle');
+  if (APP.readOnly) {
+    const s0 = await IDB.get('session');
+    if (s0 && s0.dirty && s0.S && s0.base) { await stashPending(s0.base, s0.S, s0.fileName); s0.S = s0.base; s0.dirty = false; await IDB.set('session', s0); }
+    APP.pend = (await IDB.get('pending')) || null;
+  }
   const s = await IDB.get('session');
   if (s && s.S) {
     const when = new Date(s.savedAt).toLocaleString('de-AT');
     const box = $('#restore');
-    if (box) box.innerHTML = `<div class="card" style="text-align:left"><b>Weiterarbeiten?</b><div class="mut small">${esc(s.fileName)} · zuletzt ${when}${s.dirty ? ' · <b style="color:var(--brand-ink)">nicht gespeicherte Änderungen</b>' : ''}</div><button class="btn pri" data-a="restore" style="margin-top:8px">Letzten Stand öffnen</button></div>`;
+    if (box) box.innerHTML = APP.readOnly
+      ? `<div class="card" style="text-align:left"><b>Zuletzt geöffnet</b><div class="mut small">${esc(s.fileName)} · Stand ${esc(fmtStamp(s.lastModified))}</div>${APP.pend ? '<div class="small" style="color:var(--warning-ink);font-weight:600">Es gibt noch nicht übertragene Eintragungen – die Liste erscheint nach dem Öffnen auf der Übersicht.</div>' : ''}<div class="mut small">Für den aktuellen Stand die Datei oben neu aus OneDrive öffnen.</div><button class="btn" data-a="restore" style="margin-top:8px">Alten Stand ansehen</button></div>`
+      : `<div class="card" style="text-align:left"><b>Weiterarbeiten?</b><div class="mut small">${esc(s.fileName)} · zuletzt ${when}${s.dirty ? ' · <b style="color:var(--brand-ink)">nicht gespeicherte Änderungen</b>' : ''}</div><button class="btn pri" data-a="restore" style="margin-top:8px">Letzten Stand öffnen</button></div>`;
   }
   const drop = $('#drop');
   document.addEventListener('dragover', (e) => { e.preventDefault(); const d = $('#drop'); if (d) d.classList.add('over'); });
   document.addEventListener('dragleave', () => { const d = $('#drop'); if (d) d.classList.remove('over'); });
   document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) onFileInput(f); });
-  if ('launchQueue' in window) window.launchQueue.setConsumer(async (p) => { if (p.files && p.files[0]) { const h = p.files[0]; const f = await h.getFile(); await loadBytes(await f.arrayBuffer(), f.name, h, f.lastModified); } });
+  if ('launchQueue' in window) window.launchQueue.setConsumer(async (p) => { if (p.files && p.files[0]) { const h = p.files[0]; const f = await h.getFile(); await openBytes(await f.arrayBuffer(), f.name, h, f.lastModified); } });
   void drop;
 }
 document.addEventListener('DOMContentLoaded', init);
