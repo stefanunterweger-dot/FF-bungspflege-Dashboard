@@ -221,8 +221,18 @@ function render() {
     .map(([k, l, i]) => `<button data-a="${k === 'mehr' ? 'mehr' : 'go'}" data-v="${k}" class="${APP.view === k || (k === 'mehr' && more) ? 'on' : ''}">${i}<span>${l}</span></button>`).join('');
   const fn = { start: viewStart, anw: viewAnw, ueb: viewUeb, mit: viewMit, gut: viewGut, ausw: viewAusw, druck: viewDruck, einst: viewEinst }[APP.view] || viewStart;
   const aside = APP.view === 'ausw' && C.zuWenig.length ? `<span class="aside">${C.zuWenig.length} zu wenig</span>` : APP.view === 'start' ? `<span class="aside">${C.jahr}</span>` : '';
+  // Scrollposition beim Neuzeichnen behalten (sonst springt die Liste beim Abhaken nach oben)
+  const y = window.scrollY, tw = $('#main .tw'), twPos = tw ? [tw.scrollTop, tw.scrollLeft] : null;
+  const pk = $('#picker'), pkLeft = pk ? pk.scrollLeft : null, selBefore = APP._selShown;
   $('#main').innerHTML = `<h1 class="page-title">${TITLES[APP.view] || ''}${aside}</h1>` + fn();
-  const ps = $('#picker .on'); if (ps) ps.scrollIntoView({ block: 'nearest', inline: 'center' });
+  window.scrollTo(0, y);
+  const tw2 = $('#main .tw'); if (tw2 && twPos) { tw2.scrollTop = twPos[0]; tw2.scrollLeft = twPos[1]; }
+  const pk2 = $('#picker'), on = $('#picker .on');
+  if (pk2) {
+    if (on && selBefore !== APP.sel) pk2.scrollLeft = on.offsetLeft - (pk2.clientWidth - on.offsetWidth) / 2; // nur waagrecht
+    else if (pkLeft !== null) pk2.scrollLeft = pkLeft;
+  }
+  APP._selShown = APP.view === 'anw' ? APP.sel : undefined;
 }
 
 function startScreen() {

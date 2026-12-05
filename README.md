@@ -64,7 +64,7 @@ python3 build.py   → Uebungsbuch.html (alles eingebettet, offline lauffähig)
 
 ## Aufruf am Handy (GitHub Pages)
 
-https://stefanunterweger-dot.github.io/ff-bungspflege-dashboard/
+https://stefanunterweger-dot.github.io/FF-bungspflege-Dashboard/
 
 Einmalig im Repo: Settings → Pages → Branch `main`, Ordner `/ (root)` → Save.
 
